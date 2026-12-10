@@ -148,10 +148,16 @@ rejected. Path-segment boundary whitespace is rejected because the format
 parser otherwise changes the name. Paths use `/` in the file; Windows input
 `\\` is normalized. A query
 of the project root overlaps every protected subpath and remains locked.
-Subdirectory queries inspect ancestor locks and map the same relative path to
+File and subdirectory queries inspect ancestor locks and map the same relative path to
 the main clone of a worktree and the registered mirror twin. Existing locks
 without valid explicit metadata remain broad; user, condition and until locks
 also keep their protected conservative effect regardless of path metadata.
+`lock_status` also checks the mapped main-clone ancestors for a linked
+worktree directory. For an intentionally absent tracked path in a sparse
+worktree, use `lock_scan --check-dir PATH --verify-sparse-excluded`. Git must
+confirm the exclusion in that worktree's index. The same lock checks still
+apply to the exact path in the main clone and registered twins. An unverifiable
+exclusion is reported as undetermined.
 Root queries also inspect nested locks. That scan defaults to a bound of 1,024
 descendant directories per queried tree, including each mapped mirror twin.
 For larger trees set `"check_dir_max_descendants": 16384` in the selected
