@@ -1464,23 +1464,42 @@ def _overlay_remotes(pointer: dict) -> tuple[tuple[str, str], ...] | None:
     return tuple(origins)
 
 
-def _pointer_overlay_names(pointer: dict | None) -> set[str]:
-    """Lower-cased repo names of the `overlays[]` a mirror pointer declares.
+_LEGACY_OVERLAY_REPO_ID = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+
+
+def _pointer_overlay_names(pointer: dict | None) -> set[str] | None:
+    """Exact repository names of the `overlays[]` a mirror pointer declares.
 
     A mirror may carry a second repository additively (REPO-POINTER-SCHEMA.md,
-    `overlays[]`); that repository's clone then has the mirror as its twin. Only
-    entries that name a `repo_id` count; anything malformed is skipped, so a
-    broken `overlays[]` can never CREATE a twin -- the clone stays unmapped."""
-    entries = pointer.get("overlays") if isinstance(pointer, dict) else None
-    if not isinstance(entries, list):
+    `overlays[]`); that repository's clone then has the mirror as its twin.
+    Without `slot_manifests` (legacy mode), each entry must still declare an
+    exact `<owner>/<repo>` `repo_id` (no leading/trailing whitespace, no path
+    prefixes or traversal segments, exact case), `rule == "source-minus-base"`,
+    and no duplicate overlay repo names. Returns `None` on any malformed
+    declaration so callers fail closed instead of guessing via basename."""
+    if not isinstance(pointer, dict) or "overlays" not in pointer or pointer["overlays"] is None:
         return set()
+    entries = pointer["overlays"]
+    if not isinstance(entries, list):
+        return None
     names: set[str] = set()
+    seen_folded: set[str] = set()
     for entry in entries:
-        raw = entry.get("repo_id") if isinstance(entry, dict) else None
-        if isinstance(raw, str):
-            tail = raw.strip().rstrip("/").split("/")[-1]
-            if tail:
-                names.add(tail.lower())
+        if not isinstance(entry, dict):
+            return None
+        raw = entry.get("repo_id")
+        if not isinstance(raw, str) or _LEGACY_OVERLAY_REPO_ID.fullmatch(raw) is None:
+            return None
+        owner, name = raw.split("/", 1)
+        if owner in (".", "..") or name in (".", ".."):
+            return None
+        if entry.get("rule") != "source-minus-base":
+            return None
+        folded = name.casefold()
+        if folded in seen_folded:
+            return None
+        seen_folded.add(folded)
+        names.add(name)
     return names
 
 
@@ -1910,10 +1929,14 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
                 return [], status
             if not clone.is_absolute() or not clone.is_dir():
                 return [], "pointer-unresolved"
-            overlays = locator.resolve_overlays(pointer) if locator.strict_overlays else ()
-            if overlays is None:
+            if locator.strict_overlays:
+                overlays = locator.resolve_overlays(pointer)
+                if overlays is None:
+                    return [clone], "pointer-unresolved"
+                return list(dict.fromkeys((clone, *overlays))), "ok"
+            if _pointer_overlay_names(pointer) is None:
                 return [clone], "pointer-unresolved"
-            return list(dict.fromkeys((clone, *overlays))), "ok"
+            return [clone], "ok"
 
     # Direction B: does the path live under a clone root?
     clone_roots = []
@@ -2086,7 +2109,10 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
                     return [], "index-unresolved"
                 is_overlay = lookup_ancestor in overlays
             else:
-                is_overlay = lookup_ancestor.name.lower() in _pointer_overlay_names(pointer)
+                overlay_names = _pointer_overlay_names(pointer)
+                if overlay_names is None:
+                    return [], "index-unresolved"
+                is_overlay = lookup_ancestor.name in overlay_names
             if declared.is_absolute():
                 if _path_key(declared) != _path_key(lookup_ancestor) and not is_overlay:
                     return [], "index-unresolved"
@@ -2277,8 +2303,8 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
                 if str(d) not in by_clone_path.setdefault(key, []):
                     by_clone_path[key].append(str(d))
         else:
-            # Without slot resolution: legacy behaviour, overlay repositories are indexed by name.
-            for overlay_name in _pointer_overlay_names(pointer):
+            # Without slot resolution: legacy behaviour, overlay repositories are indexed by exact name.
+            for overlay_name in (_pointer_overlay_names(pointer) or ()):
                 by_name.setdefault(overlay_name, [])
                 if str(d) not in by_name[overlay_name]:
                     by_name[overlay_name].append(str(d))

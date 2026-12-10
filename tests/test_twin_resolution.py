@@ -1283,13 +1283,71 @@ def test_legacy_overlay_mirror_without_slot_resolution_stays_ok(tmp_path):
 
 def test_legacy_overlay_without_or_with_broken_overlays_stays_unmapped(tmp_path):
     broken = (None, [], "overlay-repo", [None, 7, {"rule": "source-minus-base"}], [{"repo_id": 5}],
-              [{"repo_id": "ellmos-ai/another-repo"}], [{"repo_id": "ellmos-ai/"}])
+              [{"repo_id": "ellmos-ai/another-repo", "rule": "source-minus-base"}],
+              [{"repo_id": "ellmos-ai/", "rule": "source-minus-base"}])
     for i, overlays in enumerate(broken):
         sub = tmp_path / f"legacy{i}"
         sub.mkdir()
         _, overlay_clone, mirror, cfg = _legacy_overlay_setup(sub, overlays)
         (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
         assert lock_utils.twin_dirs_for_path(overlay_clone, cfg) == ([], "index-unmapped"), overlays
+
+
+def test_legacy_overlay_rejects_relaxed_repo_id_unknown_rule_and_duplicates(tmp_path):
+    """Regression tests for T-20261205-616617514 (probe #82 findings):
+    legacy overlay parsing must reject case mismatches, surrounding blanks,
+    relative/absolute path prefixes, trailing slashes, multi-segment paths,
+    unknown/missing rule values, and duplicate overlay declarations fail-closed."""
+    rejected = [
+        # Case mismatch (exact name required)
+        [{"repo_id": "ellmos-ai/Overlay-Repo", "rule": "source-minus-base"}],
+        # Whitespace around repo_id
+        [{"repo_id": "ellmos-ai/overlay-repo ", "rule": "source-minus-base"}],
+        [{"repo_id": " ellmos-ai/overlay-repo", "rule": "source-minus-base"}],
+        # Path prefixes / traversal / trailing slash / bare name / extra segments
+        [{"repo_id": "../overlay-repo", "rule": "source-minus-base"}],
+        [{"repo_id": "/overlay-repo", "rule": "source-minus-base"}],
+        [{"repo_id": "/abs/path/overlay-repo", "rule": "source-minus-base"}],
+        [{"repo_id": "ellmos-ai/overlay-repo/", "rule": "source-minus-base"}],
+        [{"repo_id": "a/b/overlay-repo", "rule": "source-minus-base"}],
+        [{"repo_id": "overlay-repo", "rule": "source-minus-base"}],
+        [{"repo_id": "./overlay-repo", "rule": "source-minus-base"}],
+        [{"repo_id": "ellmos-ai/..", "rule": "source-minus-base"}],
+        # Cyrillic homoglyph / NUL byte
+        [{"repo_id": "ellmos-ai/\u043everlay-repo", "rule": "source-minus-base"}],
+        [{"repo_id": "ellmos-ai/overlay-repo\x00", "rule": "source-minus-base"}],
+        # Missing or unknown rule
+        [{"repo_id": "ellmos-ai/overlay-repo"}],
+        [{"repo_id": "ellmos-ai/overlay-repo", "rule": "overwrite"}],
+        [{"repo_id": "ellmos-ai/overlay-repo", "rule": ""}],
+        # Duplicate entries (identical, cross-owner collision, case-folded collision)
+        [_LEGACY_OVERLAY_OK, _LEGACY_OVERLAY_OK],
+        [_LEGACY_OVERLAY_OK, {"repo_id": "other-org/overlay-repo", "rule": "source-minus-base"}],
+        [_LEGACY_OVERLAY_OK, {"repo_id": "ellmos-ai/Overlay-Repo", "rule": "source-minus-base"}],
+        # Valid entry tainted by a malformed sibling entry must fail closed as a whole
+        [_LEGACY_OVERLAY_OK, {"repo_id": "../evil", "rule": "source-minus-base"}],
+    ]
+    for i, overlays in enumerate(rejected):
+        sub = tmp_path / f"strict_legacy_{i}"
+        sub.mkdir()
+        base_clone, overlay_clone, mirror, cfg = _legacy_overlay_setup(sub, overlays)
+        (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
+        # Direction B: overlay clone must NOT resolve via basename/relaxed normalization
+        assert lock_utils.twin_dirs_for_path(overlay_clone, cfg) == ([], "index-unmapped"), overlays
+        # Direction A: mirror with malformed overlay declaration fails closed (except valid exact-case mismatch)
+        expected_a = "ok" if overlays == [{"repo_id": "ellmos-ai/Overlay-Repo", "rule": "source-minus-base"}] else "pointer-unresolved"
+        assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([base_clone], expected_a), overlays
+
+    # Even if a stale index still maps the overlay clone to the mirror, Direction B must
+    # fail closed with index-unresolved when the live pointer now has a malformed overlay.
+    sub = tmp_path / "stale_index_tainted"
+    sub.mkdir()
+    _, overlay_clone, mirror, cfg = _legacy_overlay_setup(sub, [_LEGACY_OVERLAY_OK])
+    pointer_file = mirror / lock_utils.REPO_POINTER_NAME
+    pointer = json.loads(pointer_file.read_text(encoding="utf-8"))
+    pointer["overlays"] = [{"repo_id": "ellmos-ai/overlay-repo", "rule": "unknown-rule"}]
+    pointer_file.write_text(json.dumps(pointer), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(overlay_clone, cfg) == ([], "index-unresolved")
 
 
 def test_legacy_overlay_name_does_not_make_a_foreign_hit_acceptable(tmp_path):
