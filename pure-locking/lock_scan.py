@@ -892,9 +892,17 @@ def _check_create_dir(target: Path, anchor: Path, as_json: bool, strict: bool,
         return 1
 
 
+def _verified_sparse_kind(target: Path) -> str | None:
+    try:
+        return lock_utils.sparse_excluded_kind(target)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def _check_dir(target: Path, as_json: bool, strict: bool,
                roots_file: Path | None = None, *, creation_anchor: Path | None = None,
-               shallow: bool = False, walk_timeout: float | None = None) -> int:
+               shallow: bool = False, walk_timeout: float | None = None,
+               verify_sparse_excluded: bool = False) -> int:
     """--check-dir: worktree-aware lock check for exactly ONE directory or file (no
     full scan). See lock_utils.active_locks_for_path().
 
@@ -939,7 +947,15 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
                   "a query-path redirect can hide lexical ancestor locks.")
         return 1
     target = target.resolve()
-    if not target.exists() and creation is None:
+    sparse_kind = _verified_sparse_kind(target) if verify_sparse_excluded else None
+    if verify_sparse_excluded and sparse_kind is None:
+        if as_json:
+            print(json.dumps({"checked": str(target), "error": "sparse-exclusion-unverified",
+                              "locks": [], "descendants_complete": False}, ensure_ascii=False))
+        else:
+            print(f"lock_scan --check-dir: {target} -- UNDETERMINED (sparse exclusion unverified).")
+        return 1
+    if not target.exists() and creation is None and sparse_kind is None:
         msg = f"lock_scan --check-dir: {target} does not exist -- not 'free', a usage error."
         if as_json:
             print(json.dumps({"checked": str(target), "error": "target-not-found"},
@@ -948,16 +964,16 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
             print(msg, file=sys.stderr)
         return 2
 
-    target_is_file = target.is_file()
+    target_is_file = sparse_kind == "file" or target.is_file()
     target_type = "file" if target_is_file else "directory"
     check_dir = target.parent if target_is_file else target
 
     now = datetime.now(timezone.utc)
     try:
-        main_root = lock_utils.worktree_main_dir(check_dir)
-        hits = lock_utils.active_locks_for_path(check_dir, now)
-        if target_is_file:
-            hits = [h for h in hits if h[2] or lock_utils.lock_applies_to_target(h[3] / h[0], target)]
+        projection = lock_utils.worktree_main_target(target)
+        main_root, main_target = projection if projection is not None else (None, None)
+        hits = lock_utils.active_locks_in_ancestry(target, now)
+        main_hits = lock_utils.active_locks_in_ancestry(main_target, now) if main_target is not None else []
     except lock_utils.GitPathResolutionError as exc:
         if as_json:
             print(json.dumps({"checked": str(target), "error": "git-worktree-unresolved",
@@ -968,7 +984,7 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
         return 1
 
     undetermined_reason = None
-    if creation is not None or target_is_file or shallow:
+    if creation is not None or target_is_file or shallow or sparse_kind == "directory":
         nested_hits, descendants_complete = [], True
     else:
         nested_res = _descendant_locks(target, now, limit=descendant_limit, time_limit=walk_timeout)
@@ -976,6 +992,24 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
         if not descendants_complete:
             undetermined_reason = getattr(nested_res, "undetermined_reason", None) or "descendants-limit-exceeded"
     hits.extend(nested_hits)
+    # A verified sparse directory has no local descendants to inspect. Its
+    # mapped directory may still have locks below it in the main checkout.
+    if main_target is not None and sparse_kind == "directory" and not shallow:
+        main_present = True
+        try:
+            main_target.stat()
+        except FileNotFoundError:
+            main_present = False
+        except OSError:
+            pass  # the bounded scan below reports the unreadable tree
+        if main_present:
+            main_nested, main_complete = _descendant_locks(
+                main_target, now, limit=descendant_limit, time_limit=walk_timeout)
+            main_hits.extend(main_nested)
+            descendants_complete = descendants_complete and main_complete
+            if not main_complete and not undetermined_reason:
+                undetermined_reason = "mapped-main-descendants-incomplete"
+    hits.extend(main_hits)
 
     # Two-trees rule: the twin in the other tree counts as well
     # (T-20260913-785936980). A freshly cloned repo cannot contain the
@@ -1003,12 +1037,9 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
                 twins, twin_status = anchor_twins, anchor_status
             if twins:
                 try:
-                    if main_root is not None:
-                        top = lock_utils.git_worktree_top_dir(check_dir)
-                        if top is None:
-                            raise lock_utils.GitPathResolutionError(
-                                f"Git worktree root is missing: {check_dir}")
-                        relative = check_dir.relative_to(top)
+                    if main_target is not None:
+                        mapped_dir = main_target.parent if target_is_file else main_target
+                        relative = mapped_dir.relative_to(main_root)
                     else:
                         relative = check_dir.relative_to(anchor)
                 except (OSError, ValueError, subprocess.SubprocessError):
@@ -1017,12 +1048,13 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
     twin_state = _creation_twin_state(twins + mapped_twins, config) if creation is not None else None
     twin_hits = []
     for mapped in mapped_twins:
-        mapped_hits = lock_utils.active_locks_for_path(mapped, now)
-        if target_is_file:
-            mapped_target = mapped / target.name
-            mapped_hits = [h for h in mapped_hits
-                           if h[2] or lock_utils.lock_applies_to_target(h[3] / h[0], mapped_target)]
-        twin_hits.extend(mapped_hits)
+        mapped_target = mapped / target.name if target_is_file else mapped
+        try:
+            twin_hits.extend(lock_utils.active_locks_for_path(mapped_target, now))
+        except lock_utils.GitPathResolutionError:
+            descendants_complete = False
+            if not undetermined_reason:
+                undetermined_reason = "git-worktree-unresolved"
         if mapped.is_dir() and not (target_is_file or shallow):
             twin_res = _descendant_locks(mapped, now, limit=descendant_limit, time_limit=walk_timeout)
             twin_nested, twin_complete = twin_res
@@ -1038,14 +1070,18 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
             "scope": scope,
             "legacy": is_legacy,
             "from_main_repo_of_worktree": bool(
-                main_root is not None
-                and (source_dir == main_root or source_dir in main_root.parents)
+                (name, scope, is_legacy, source_dir) in main_hits
                 and source_dir != check_dir and source_dir not in check_dir.parents),
             "from_twin": (name, scope, is_legacy, source_dir) in twin_hits,
         }
-        for name, scope, is_legacy, source_dir in hits
+        for name, scope, is_legacy, source_dir in dict.fromkeys(hits)
     ]
     guards = lock_utils.git_hook_guards(check_dir)
+
+    if sparse_kind is not None and not rows and _verified_sparse_kind(target) != sparse_kind:
+        sparse_kind = None
+        descendants_complete = False
+        undetermined_reason = "sparse-exclusion-changed"
 
     creation_payload = {}
     if creation is not None:
@@ -1077,6 +1113,8 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
         }
         if creation is None:
             payload["target_type"] = target_type
+        if sparse_kind is not None:
+            payload["sparse_excluded"] = True
         if undetermined_reason is not None:
             payload["undetermined_reason"] = undetermined_reason
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -1223,8 +1261,13 @@ def main() -> int:
                         help="Check one absent directory suffix under --creation-anchor; normal missing --check-dir remains an error.")
     parser.add_argument("--creation-anchor", metavar="PATH",
                         help="Explicit last existing physical parent of the missing directory suffix.")
+    parser.add_argument("--verify-sparse-excluded", action="store_true",
+                        help="With --check-dir, verify a missing tracked path excluded by a linked worktree's sparse index and still check its locks.")
     args = parser.parse_args()
 
+    if args.verify_sparse_excluded and (not args.check_dir or args.check_create_dir
+                                        or args.verify_fence or args.write_cache):
+        parser.error("--verify-sparse-excluded requires --check-dir as the only operation")
     if args.check_create_dir or args.creation_anchor:
         if not args.check_create_dir or not args.creation_anchor or args.check_dir or args.verify_fence or args.write_cache:
             parser.error("--check-create-dir requires --creation-anchor and no other operation")
@@ -1248,7 +1291,8 @@ def main() -> int:
     if args.check_dir:
         return _check_dir(Path(args.check_dir), args.json, args.strict,
                           Path(args.roots_file), shallow=args.shallow,
-                          walk_timeout=args.walk_timeout)
+                          walk_timeout=args.walk_timeout,
+                          verify_sparse_excluded=args.verify_sparse_excluded)
 
     config = load_config(Path(args.roots_file))
     twin_cfg = config.get("twin_resolution") or {}
