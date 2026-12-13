@@ -137,9 +137,16 @@ Die Lockdatei enthält `paths_version: 1` und zum Beispiel
 Symlink-Ausbrüche sind unzulässig. Windows-Backslashes in der Eingabe werden
 zu `/` normalisiert. Leerzeichen am Rand eines Pfadsegments sind unzulässig,
 weil der Feldparser den Dateinamen sonst verändert. Ein Check des Projektroots überlappt jeden geschützten
-Teilpfad und meldet daher eine Sperre. Unterordnerchecks prüfen Vorfahren und
-denselben relativen Pfad im Hauptklon eines Worktrees sowie im registrierten
-OneDrive-Zwilling.
+Teilpfad und meldet daher eine Sperre. Abfragen für Dateien und Unterordner
+prüfen die Vorfahren und denselben relativen Pfad im Hauptklon eines
+Worktrees sowie im registrierten OneDrive-Zwilling.
+`lock_status` prüft für ein Verzeichnis im verknüpften Worktree auch die
+zugeordneten Vorfahren im Hauptklon. Für einen absichtlich ausgeblendeten,
+versionierten Pfad im Sparse-Worktree gibt es
+`lock_scan --check-dir PATH --verify-sparse-excluded`. Git muss die Ausblendung
+im Index dieses Worktrees bestätigen. Die Sperrprüfung für denselben Pfad im
+Hauptklon und den registrierten Zwillingen gilt weiterhin. Lässt sich die
+Ausblendung nicht belegen, bleibt das Ergebnis unbestimmt.
 Eine Rootabfrage prüft auch Locks in Unterordnern. Standardmäßig gilt ein Limit
 von 1.024 Unterverzeichnissen je geprüftem Baum, einschließlich jedes zugeordneten
 Spiegelzwillings. Für größere Bäume lässt sich in der gewählten `lock_roots.json`

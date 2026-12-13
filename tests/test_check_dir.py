@@ -27,6 +27,7 @@ import pytest
 import lock_utils
 import lock_create
 import lock_scan
+import lock_status
 from lock_scan import _check_dir
 
 
@@ -308,8 +309,26 @@ class TestActiveLocksForPath:
                 text_output = capsys.readouterr().out
                 text_output.encode("utf-8")
                 assert "UNDETERMINED" in text_output
+                with pytest.raises(lock_utils.GitPathResolutionError):
+                    lock_status.check_project_status(worktree)
         finally:
             _git("worktree", "remove", "--force", str(worktree), cwd=git_repo)
+
+    def test_unreadable_worktree_inventory_is_not_free(self, git_repo, tmp_path, monkeypatch, capsys):
+        worktree = tmp_path / "worktree"
+        _git("worktree", "add", "-q", "--detach", str(worktree), cwd=git_repo)
+        original_read_git = lock_utils._read_git
+
+        def unavailable_inventory(cwd, *args):
+            if args[:2] == ("worktree", "list"):
+                return subprocess.CompletedProcess(args, 1, b"", b"")
+            return original_read_git(cwd, *args)
+
+        monkeypatch.setattr(lock_utils, "_read_git", unavailable_inventory)
+        assert _check_dir(worktree / "README.md", True, False) == 1
+        assert json.loads(capsys.readouterr().out)["error"] == "git-worktree-unresolved"
+        with pytest.raises(lock_utils.GitPathResolutionError):
+            lock_status.check_project_status(worktree)
 
     def test_host_index_missing_or_foreign_is_not_free(
             self, git_repo, tmp_path, monkeypatch, capsys):
@@ -872,6 +891,92 @@ class TestExplicitProtectedPaths:
             assert _check_dir(wt / "tests", True, False) == 0
         finally:
             _git("worktree", "remove", "--force", str(wt), cwd=git_repo)
+
+    def test_worktree_file_scope_matches_shared_lock_only_at_same_path(self, git_repo, tmp_path, capsys):
+        guard = "src/claimed.txt"
+        lock_create.main([str(git_repo), "--scope", "shared", "--path", guard, "--no-contest"])
+        lock = git_repo / "LOCK.shared.txt"
+        wt = tmp_path / "worktree"
+        _git("worktree", "add", "-q", "--detach", str(wt), cwd=git_repo)
+        (wt / "src").mkdir()
+        (wt / "sibling").mkdir()
+        for path in (wt / guard, wt / "src" / "other.txt", wt / "sibling" / "other.txt"):
+            path.touch()
+        capsys.readouterr()
+        assert _check_dir(wt / guard, True, False) == 1
+        rows = json.loads(capsys.readouterr().out)["locks"]
+        assert [(Path(row["path"]), row["from_main_repo_of_worktree"]) for row in rows] == [(lock, True)]
+        assert _check_dir(wt / "src" / "other.txt", True, False) == 0
+        assert _check_dir(wt / "sibling" / "other.txt", True, False) == 0
+        assert [Path(row["path"]) for row in lock_status.check_project_status(wt / "src")] == [lock]
+        assert lock_status.check_project_status(wt / "sibling") == []
+
+        text = lock.read_bytes()
+        for invalid in (text.replace(b"paths_version: 1", b"paths_version: 999"),
+                        b"paths_version: 2\n" + text,
+                        text + b"\npurpose: \xff\n"):
+            lock.write_bytes(invalid)
+            assert _check_dir(wt / "sibling" / "other.txt", True, False) == 1
+            assert [Path(row["path"]) for row in lock_status.check_project_status(wt / "sibling")] == [lock]
+        lock.unlink()
+        write_lock(git_repo)
+        assert _check_dir(wt / "sibling" / "other.txt", True, False) == 1
+
+    def test_sparse_excluded_paths_still_use_shared_locks(self, git_repo, tmp_path, capsys, monkeypatch):
+        register = git_repo / "register"
+        register.mkdir()
+        for name in ("claimed.txt", "free.txt"):
+            (register / name).touch()
+        _git("add", "register", cwd=git_repo)
+        _git("commit", "-qm", "add fixture register", cwd=git_repo)
+        lock_create.main([str(git_repo), "--scope", "register", "--path",
+                          "register/claimed.txt", "--no-contest"])
+        wt = tmp_path / "sparse-worktree"
+        _git("worktree", "add", "-q", "--detach", str(wt), cwd=git_repo)
+        _git("sparse-checkout", "set", "--no-cone", "/*", "!/register/", cwd=wt)
+        assert not (wt / "register").exists()
+        capsys.readouterr()
+
+        def verify(path):
+            monkeypatch.setattr(sys, "argv", ["lock_scan", "--json", "--check-dir",
+                                            str(wt / path), "--verify-sparse-excluded"])
+            return lock_scan.main(), json.loads(capsys.readouterr().out)
+
+        code, result = verify("register/claimed.txt")
+        assert code == 1 and result["sparse_excluded"] and result["target_type"] == "file"
+        assert result["locks"][0]["from_main_repo_of_worktree"] is True
+        code, result = verify("register")
+        assert code == 1 and result["sparse_excluded"] and result["target_type"] == "directory"
+        code, result = verify("register/free.txt")
+        assert code == 0 and result["sparse_excluded"] and result["locks"] == []
+        code, result = verify("register/untracked.txt")
+        assert code == 1 and result["error"] == "sparse-exclusion-unverified"
+        assert "sparse_excluded" not in result
+        code, result = verify("README.md")
+        assert code == 1 and result["error"] == "sparse-exclusion-unverified"
+        assert _check_dir(wt / "register" / "claimed.txt", True, False) == 2
+
+        (git_repo / "LOCK.register.txt").unlink()
+        (register / "nested").mkdir()
+        write_lock(register / "nested")
+        capsys.readouterr()
+        code, result = verify("register")
+        assert code == 1 and result["sparse_excluded"]
+        assert result["locks"][0]["from_main_repo_of_worktree"] is True
+
+        native_verify = lock_utils.sparse_excluded_kind
+
+        def verify_then_materialize(path):
+            kind = native_verify(path)
+            if kind is not None:
+                path.parent.mkdir(exist_ok=True)
+                path.touch()
+            return kind
+
+        monkeypatch.setattr(lock_utils, "sparse_excluded_kind", verify_then_materialize)
+        code, result = verify("register/free.txt")
+        assert code == 1 and result["undetermined_reason"] == "sparse-exclusion-changed"
+        assert "sparse_excluded" not in result
 
     def test_worktree_sees_nested_main_clone_lock(self, git_repo, tmp_path):
         (git_repo / "src" / "package").mkdir(parents=True)

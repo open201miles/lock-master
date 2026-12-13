@@ -31,10 +31,16 @@ def check_project_status(project_dir: Path, now: datetime | None = None) -> list
     if not project_dir.exists() or not project_dir.is_dir():
         raise ValueError(f"Project directory does not exist: {project_dir}")
 
-    active = lock_utils.active_locks(project_dir, now=now)
+    projection = lock_utils.worktree_main_target(project_dir)
+    if projection is None:
+        active = [(name, scope, legacy, project_dir)
+                  for name, scope, legacy in lock_utils.active_locks(project_dir, now=now)]
+    else:
+        active = lock_utils.active_locks_in_ancestry(project_dir.resolve(), now)
+        active.extend(lock_utils.active_locks_in_ancestry(projection[1], now))
     out = []
-    for name, scope, is_legacy in active:
-        lock_path = project_dir / name
+    for name, scope, is_legacy, source_dir in dict.fromkeys(active):
+        lock_path = source_dir / name
         created, expires, source = lock_utils.lock_created_and_expiry(lock_path)
         data = lock_utils.parse_lock_file(lock_path)
         if is_legacy:

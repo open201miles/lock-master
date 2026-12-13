@@ -973,17 +973,20 @@ def _linked_worktree_marker(path: Path) -> bool:
     return False
 
 
+def _read_git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], capture_output=True, timeout=10,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
+
+
 def _git_directory(path: Path, *args: str) -> Path | None:
     """Decode Git's path bytes with filesystem semantics, not the console codepage."""
     cwd = Path(path)
     while not cwd.is_dir() and cwd != cwd.parent:
         cwd = cwd.parent
     try:
-        result = subprocess.run(
-            ["git", "-C", str(cwd), "rev-parse", *args],
-            capture_output=True, timeout=10,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
+        result = _read_git(cwd, "rev-parse", *args)
     except (OSError, subprocess.SubprocessError) as exc:
         if _linked_worktree_marker(Path(path)):
             raise GitPathResolutionError(f"cannot resolve linked worktree: {path}") from exc
@@ -992,10 +995,13 @@ def _git_directory(path: Path, *args: str) -> Path | None:
         if _linked_worktree_marker(Path(path)):
             raise GitPathResolutionError(f"cannot resolve linked worktree: {path}")
         return None
-    if not result.stdout.strip():
+    raw_path = result.stdout.removesuffix(b"\n")
+    if os.name == "nt":
+        raw_path = raw_path.removesuffix(b"\r")
+    if not raw_path:
         raise GitPathResolutionError(f"Git returned an empty path for {path}")
     try:
-        directory = Path(os.fsdecode(result.stdout.strip()))
+        directory = Path(os.fsdecode(raw_path))
         if not directory.is_absolute():
             directory = cwd / directory
         directory = directory.resolve()
@@ -1003,7 +1009,7 @@ def _git_directory(path: Path, *args: str) -> Path | None:
             raise GitPathResolutionError(
                 f"Git path does not exist: {ascii(str(directory))}")
         return directory
-    except (OSError, UnicodeError) as exc:
+    except (OSError, RuntimeError, UnicodeError, ValueError) as exc:
         if isinstance(exc, GitPathResolutionError):
             raise
         raise GitPathResolutionError(f"cannot decode or resolve Git path for {path}") from exc
@@ -1024,13 +1030,13 @@ def git_worktree_top_dir(path: Path) -> Path | None:
 
 
 def worktree_main_dir(path: Path) -> Path | None:
-    """Main-clone directory for a git worktree.
+    """Return the main checkout of a linked worktree, when it has one."""
+    projection = worktree_main_target(path)
+    return projection[0] if projection is not None else None
 
-    A linked worktree has no `.git` directory of its own, only a `.git`
-    file pointing at the shared `.git` in the main clone; that file's
-    parent directory is the main clone. Returns None if `path` is not a
-    git directory OR `path` already IS the main clone itself (then there
-    is nothing additional to check)."""
+
+def worktree_main_target(path: Path) -> tuple[Path, Path] | None:
+    """Return the main checkout and its corresponding path for a linked worktree."""
     top = git_worktree_top_dir(path)
     if top is None:
         return None
@@ -1039,17 +1045,59 @@ def worktree_main_dir(path: Path) -> Path | None:
     if not (top / ".git").is_file():
         raise GitPathResolutionError(f"Git worktree marker is missing: {top}")
     common = git_common_dir(path)
-    if common is None:
-        raise GitPathResolutionError(f"Git common directory is missing: {path}")
+    if common is None or common != common.parent / ".git":
+        raise GitPathResolutionError(f"Git main clone is not verifiable for {path}")
     main_dir = common.parent
-    if not (main_dir / ".git").is_dir():
-        raise GitPathResolutionError(f"Git main clone is not verifiable: {main_dir}")
     try:
-        if main_dir.resolve() == Path(path).resolve():
-            return None
-    except OSError:
+        inventory = _read_git(main_dir, "worktree", "list", "--porcelain", "-z")
+        registered = []
+        if inventory.returncode == 0:
+            for record in inventory.stdout.split(b"\x00\x00"):
+                first, *fields = record.split(b"\x00")
+                if first.startswith(b"worktree "):
+                    location = Path(os.fsdecode(first[len(b"worktree "):]))
+                    if location.is_absolute() and location == top:
+                        registered.append(fields)
+        if len(registered) != 1 or any(field.split(b" ", 1)[0] == b"prunable"
+                                        for field in registered[0]):
+            raise GitPathResolutionError(f"Git worktree is not registered at {top}")
+        mapped = main_dir / Path(path).resolve().relative_to(top)
+        if mapped.resolve() == mapped:
+            return main_dir, mapped
+    except GitPathResolutionError:
+        raise
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        raise GitPathResolutionError(f"cannot map linked worktree path: {path}") from exc
+    raise GitPathResolutionError(f"mapped Git main-clone path redirects: {mapped}")
+
+
+def sparse_excluded_kind(path: Path) -> str | None:
+    """Prove that a missing file or directory is skipped by this linked checkout."""
+    if path.resolve() != path or worktree_main_target(path) is None:
+        return None
+    top = git_worktree_top_dir(path)
+    if top is None:
+        return None
+    relative = path.relative_to(top).as_posix()
+    try:
+        path.lstat()
+    except FileNotFoundError:
         pass
-    return main_dir
+    else:
+        return None
+    sparse = _read_git(top, "config", "--bool", "core.sparseCheckout")
+    if sparse.returncode or sparse.stdout.strip() != b"true":
+        return None
+    entries = _read_git(top, "--literal-pathspecs", "ls-files", "-t", "-z", "--", relative)
+    if entries.returncode or not entries.stdout.endswith(b"\x00"):
+        return None
+    name = os.fsencode(relative)
+    records = entries.stdout[:-1].split(b"\x00")
+    if records == [b"S " + name]:
+        return "file"
+    if all(record.startswith(b"S " + name + b"/") for record in records):
+        return "directory"
+    return None
 
 
 def protected_relative_paths(lock_path: Path) -> list[Path] | None:
@@ -1058,7 +1106,11 @@ def protected_relative_paths(lock_path: Path) -> list[Path] | None:
     Older locks and protected user/condition/until locks retain their existing
     broad effect. Malformed metadata also fails closed.
     """
-    data = parse_lock_file(lock_path)
+    try:
+        text = lock_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    data = _parse_lock_text(text)
     if is_protected_lock(lock_path, data=data):
         return None
     if data.get("paths_version") != "1" or not data.get("protected_paths"):
@@ -1067,12 +1119,15 @@ def protected_relative_paths(lock_path: Path) -> list[Path] | None:
     # that would silently change a real filename (" leading" -> "leading").
     # Require the writer's unambiguous one-space field prefix and no spaces
     # around the path separator; any other spelling remains a broad lock.
-    try:
-        fields = [line.split(":", 1)[1] for line in lock_path.read_text(encoding="utf-8").splitlines()
-                  if ":" in line and line.split(":", 1)[0].strip().lower() == "protected_paths"]
-    except OSError:
-        return None
-    if fields != [" " + data["protected_paths"]]:
+    versions, fields = [], []
+    for line in text.splitlines():
+        name, _, value = line.partition(":")
+        key = name.strip().lower()
+        if key == "paths_version":
+            versions.append(value)
+        elif key == "protected_paths":
+            fields.append(value)
+    if versions != [" 1"] or fields != [" " + data["protected_paths"]]:
         return None
     paths = []
     for raw in data["protected_paths"].split("|"):
@@ -1127,6 +1182,12 @@ def active_locks_affecting_target(source_dir: Path, target: Path,
             if legacy or lock_applies_to_target(source_dir / name, target)]
 
 
+def active_locks_in_ancestry(target: Path, now: datetime | None = None):
+    """Match a physical target against locks at its location and in each ancestor."""
+    return [hit for ancestor in (target, *target.parents)
+            for hit in active_locks_affecting_target(ancestor, target, now)]
+
+
 def active_locks_for_path(path: Path, now: datetime | None = None):
     """Worktree-aware lock check for one directory -- the stage-1
     check ("OBSERVE") before starting work at exactly this location.
@@ -1140,20 +1201,10 @@ def active_locks_for_path(path: Path, now: datetime | None = None):
     Covers the reported case (one worktree, one main clone); nested
     worktrees/submodules are not handled separately."""
     path = Path(path).resolve()
-    out = []
-    for ancestor in (path, *path.parents):
-        out.extend(active_locks_affecting_target(ancestor, path, now))
-    main_dir = worktree_main_dir(path)
-    if main_dir is not None and main_dir.is_dir():
-        try:
-            top = git_worktree_top_dir(path)
-            if top is None:
-                raise GitPathResolutionError(f"Git worktree root is missing: {path}")
-            mapped = main_dir / path.relative_to(top)
-        except (OSError, ValueError):
-            mapped = main_dir  # uncertainty must not hide a main-clone lock
-        for ancestor in (mapped, *mapped.parents):
-            out.extend(active_locks_affecting_target(ancestor, mapped, now))
+    out = active_locks_in_ancestry(path, now)
+    projection = worktree_main_target(path)
+    if projection is not None:
+        out.extend(active_locks_in_ancestry(projection[1], now))
     return out
 
 
