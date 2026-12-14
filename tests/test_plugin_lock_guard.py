@@ -636,8 +636,8 @@ def test_configured_leases_without_roshambo_fail_closed(monkeypatch, capsys, tmp
     assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-@pytest.mark.parametrize("url", ["https://github.com/open201miles/lock-master.git", "git@github.com:open201miles/lock-master",
-                                 "ssh://git@github.com/open201miles/lock-master.git"])
+@pytest.mark.parametrize("url", ["https://github.com/Open201Miles/Lock-Master.git", "git@github.com:Open201Miles/Lock-Master",
+                                 "ssh://git@github.com/Open201Miles/Lock-Master.git"])
 def test_normalize_origin(url):
     assert lock_guard.normalize_origin(url).casefold() == "github.com/open201miles/lock-master"
 
