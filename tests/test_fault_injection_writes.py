@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -102,6 +103,38 @@ def test_create_failure_keeps_a_lock_that_is_not_provably_ours(tmp_path, monkeyp
     assert target.read_text(encoding="utf-8") == foreign
 
 
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), MemoryError()], ids=["ctrl-c", "memory"])
+def test_create_interrupted_write_leaves_no_lock(tmp_path, monkeypatch, error):
+    _fail_exclusive_create(monkeypatch, error, after=25)
+    with pytest.raises(type(error)):
+        _create(tmp_path)
+    assert not (tmp_path / "LOCK.txt").exists()
+
+
+def test_create_unencodable_purpose_leaves_no_lock(tmp_path):
+    with pytest.raises(UnicodeEncodeError):
+        _create(tmp_path, "--purpose", "broken " + chr(0xD800))
+    assert not (tmp_path / "LOCK.txt").exists()
+
+
+def test_create_failure_cleans_up_although_a_reader_blocks_the_delete(tmp_path, monkeypatch):
+    real_unlink, refused = Path.unlink, []
+
+    def busy_unlink(self, *args, **kwargs):
+        if self.name == "LOCK.txt" and len(refused) < 3:
+            refused.append(1)
+            raise DENIED  # WinError 32: another process has the file open
+        return real_unlink(self, *args, **kwargs)
+
+    _fail_exclusive_create(monkeypatch, ENOSPC, after=25)
+    monkeypatch.setattr(Path, "unlink", busy_unlink)
+    monkeypatch.setattr(lock_create.time, "sleep", lambda _seconds: None)
+    with pytest.raises(OSError) as failure:
+        _create(tmp_path)
+    assert failure.value.errno == errno.ENOSPC and len(refused) == 3
+    assert not (tmp_path / "LOCK.txt").exists()
+
+
 # --- lock_create --force: overwrite of an existing lock ------------------------------------
 
 def _existing_lock(project: Path) -> bytes:
@@ -124,7 +157,45 @@ def test_force_overwrite_failure_keeps_old_lock(tmp_path, monkeypatch, fault):
     assert _leftovers(tmp_path) == []
 
 
+@pytest.fixture
+def read_only():
+    """Write-protect a file for the test; give the bit back so that the folder can be removed."""
+    paths = []
+
+    def protect(path: Path) -> Path:
+        path.chmod(stat.S_IREAD)
+        paths.append(path)
+        if os.access(path, os.W_OK):
+            pytest.skip("this account ignores write protection")
+        return path
+
+    yield protect
+    for path in paths:
+        path.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_force_does_not_replace_a_write_protected_lock(tmp_path, read_only):
+    before = _existing_lock(tmp_path)
+    read_only(tmp_path / "LOCK.txt")
+    with pytest.raises(SystemExit, match="write-protected"):
+        _create(tmp_path, "--force", "--purpose", "second")
+    assert (tmp_path / "LOCK.txt").read_bytes() == before
+    assert _leftovers(tmp_path) == []
+
+
 # --- lock_scan._atomic_write_text (cache, twin index) --------------------------------------
+
+def test_atomic_write_text_read_only_target_leaves_no_temporary_file(tmp_path, monkeypatch, read_only):
+    target = tmp_path / "LOCK-CACHE.TEST.md"
+    target.write_bytes(b"# old cache\n")
+    read_only(target)
+    monkeypatch.setattr(os, "replace", lambda s, d: (_ for _ in ()).throw(DENIED))  # what Windows does by itself
+    with pytest.raises(OSError):
+        lock_scan._atomic_write_text(target, "# new cache\n")
+    assert target.read_bytes() == b"# old cache\n"
+    assert _leftovers(tmp_path) == []
+
+
 
 @pytest.mark.parametrize("fault", ["write-enospc", "replace-denied"])
 def test_atomic_write_text_failure_keeps_target(tmp_path, monkeypatch, fault):

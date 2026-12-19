@@ -644,6 +644,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
     finally:
         if tmp_path is not None:
             try:
+                os.chmod(tmp_path, stat.S_IRUSR | stat.S_IWUSR)  # Windows refuses to delete a read-only file
                 tmp_path.unlink()
             except OSError:
                 pass

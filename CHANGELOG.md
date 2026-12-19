@@ -10,8 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ### Write paths: fault-injection tests and two fixes in `lock_create` (T-20261208-625953701)
 
 - New `tests/test_fault_injection_writes.py` breaks the write of `lock_create` (exclusive create and `--force`), `lock_scan._atomic_write_text` (cache, twin index) and the Team-Lock replace with `ENOSPC`, `EIO` (fsync) and `PermissionError` (replace). Each case checks that the old content is byte-identical, the call fails, and no temporary file is left.
-- `lock_create.py`: when the write after the exclusive create broke (disk full), an empty or cut-off `LOCK.txt` stayed behind and blocked the area for nobody. It is now removed again, but only if its content is a prefix of the body this call was writing; any other content is never touched.
-- `lock_create.py --force` truncated the existing lock in place (`Path.write_text`); a failing write lost the old lock. It now goes through the temporary file + `os.replace` of `lock_scan._atomic_write_text`, which keeps the permission bits of the file it replaces.
+- `lock_create.py`: when the write after the exclusive create broke (disk full), an empty or cut-off `LOCK.txt` stayed behind and blocked the area for nobody. It is now removed again, but only if its content is a prefix of the body this call was writing; any other content is never touched. This also holds for Ctrl+C, a character that cannot be encoded, and on Windows while another process has the file open (up to 20 attempts).
+- `lock_create.py --force` truncated the existing lock in place (`Path.write_text`); a failing write lost the old lock. It now goes through the temporary file + `os.replace` of `lock_scan._atomic_write_text`, which keeps the permission bits of the file it replaces. A write-protected lock is refused as before, and a refused replace leaves no temporary file.
 
 ### lock_create: the quarantine wait is visible (T-20261213-783481890)
 
