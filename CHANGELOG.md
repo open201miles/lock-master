@@ -7,6 +7,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### lock_create: the quarantine wait is visible (T-20261213-783481890)
+
+- With piped output `lock_create.py` printed nothing until the quarantine of a contested lock (300 s by default) was over: the call looked hung, callers with a shorter timeout killed it, and the fence number was lost although the lock existed. The fence and the wait are now written before the wait starts, and the message names `--no-contest` and says that the lock is not decided yet. A reader that has already closed the pipe does not stop the contest.
+
 ### Watcher: keep the twin index current
 
 - After every complete full scan the watcher calls `lock_scan.write_twin_index` with the directories the scan walked. Before, only a manual `lock_scan.py --write-cache` wrote `TWIN-INDEX.<HOST>.json`, so each new `REPO.pointer.json` (Plan-D switch, mirror wave) stayed `index-unmapped` and failed closed until someone rebuilt the index. A scan with a root cut off by its time budget never writes the index (it would drop that root's twins); the write happens only when the content changed.

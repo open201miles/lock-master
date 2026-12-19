@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import re
 
+import contextlib
 import contested
 import platform
 import sys
@@ -288,10 +289,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"contest: uebersprungen ({decision.reason})")
         return 0
 
-    print(
-        f"contest: {decision.reason}; Quarantaene {args.quarantine}s, "
-        "danach Entscheidung"
-    )
+    # flush: an einer Pipe bliebe sonst alles bis zum Ende der Quarantaene im
+    # Puffer -- der Aufruf saehe wie ein Haenger aus, und die Nummer fehlte.
+    # suppress: hat der Leser die Pipe schon geschlossen, muss der Contest
+    # trotzdem laufen, sonst bliebe der eigene Verlierer-Lock liegen.
+    with contextlib.suppress(OSError):
+        print(
+            f"contest: {decision.reason}; Quarantaene {args.quarantine}s "
+            "(Lock angelegt, aber noch nicht entschieden: vor dem Ergebnis nicht "
+            "schreiben; --no-contest ueberspringt das Warten)",
+            flush=True,
+        )
     result = contested.contest(project_dir, lock_path, quarantine_seconds=args.quarantine)
     if result.won:
         print(f"contest: gewonnen ({result.reason})")
