@@ -181,6 +181,21 @@ class LockCreateCase(unittest.TestCase):
         self.assertTrue(lines and "Quarantaene 60s" in lines[-1], lines)
         self.assertTrue((self.project / "LOCK.txt").is_file())
 
+    def test_closed_output_pipe_does_not_skip_the_contest(self):
+        self.assertEqual(lock_create.main([str(self.project), "--owner", "first-agent", "--team", "HOST-A",
+                                           "--no-contest"]), 0)
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            subprocess.run(
+                [sys.executable, lock_create.__file__, str(self.project), "--owner", "second-agent",
+                 "--team", "HOST-B", "--contested", "--quarantine", "0"],
+                stdin=subprocess.DEVNULL, stdout=write_end, stderr=subprocess.DEVNULL, timeout=60,
+            )
+        finally:
+            os.close(write_end)
+        self.assertEqual([p.name for p in self.project.glob("LOCK*")], ["LOCK.team.HOST-A.txt"])
+
 
 if __name__ == "__main__":
     unittest.main()

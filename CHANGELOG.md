@@ -9,7 +9,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### lock_create: the quarantine wait is visible (T-20261213-783481890)
 
-- With piped output `lock_create.py` printed nothing until the quarantine of a contested lock (300 s by default) was over: the call looked hung, callers with a shorter timeout killed it, and the fence number was lost although the lock existed. The fence and the wait are now written before the wait starts, and the message names `--no-contest`.
+- With piped output `lock_create.py` printed nothing until the quarantine of a contested lock (300 s by default) was over: the call looked hung, callers with a shorter timeout killed it, and the fence number was lost although the lock existed. The fence and the wait are now written before the wait starts, and the message names `--no-contest` and says that the lock is not decided yet. A reader that has already closed the pipe does not stop the contest.
 
 ### Watcher: keep the twin index current
 
