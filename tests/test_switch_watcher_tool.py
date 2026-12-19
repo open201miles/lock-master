@@ -54,7 +54,9 @@ def canonical_checkout(monkeypatch, request):
 
 
 @pytest.fixture
-def world(tmp_path):
+def world(tmp_path, monkeypatch):
+    # The tool never targets its own process; the fake PIDs below must not collide with the PID of this test run.
+    monkeypatch.setattr(tool.os, "getpid", lambda: 999_999_999)
     old_dir = tmp_path / "onedrive" / "_lock_watcher"
     old_dir.mkdir(parents=True)
     checkout = tmp_path / "checkout"
