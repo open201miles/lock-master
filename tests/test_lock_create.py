@@ -1,5 +1,9 @@
 """Tests for lock_create.py (convenience lock stamper)."""
+import os
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -147,6 +151,35 @@ class LockCreateCase(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises((SystemExit, ValueError)):
                     lock_create.main([str(self.project), "--owner", "valid-owner", "--purpose", bad])
+
+    def test_piped_output_shows_fence_and_wait_before_the_quarantine_ends(self):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        process = subprocess.Popen(
+            [sys.executable, lock_create.__file__, str(self.project), "--owner", "test-agent",
+             "--contested", "--quarantine", "60"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+            env={**env, "PYTHONIOENCODING": "utf-8"},
+        )
+        lines: list[str] = []
+
+        def read() -> None:
+            for line in process.stdout:
+                lines.append(line)
+                if line.startswith("contest:"):
+                    return
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(20)
+        still_waiting = process.poll() is None
+        process.kill()
+        process.wait()
+        reader.join(5)
+        process.stdout.close()
+        self.assertTrue(still_waiting)
+        self.assertTrue(any(line.startswith("fence: ") for line in lines), lines)
+        self.assertTrue(lines and "Quarantaene 60s" in lines[-1], lines)
+        self.assertTrue((self.project / "LOCK.txt").is_file())
 
 
 if __name__ == "__main__":

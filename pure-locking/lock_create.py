@@ -288,9 +288,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"contest: uebersprungen ({decision.reason})")
         return 0
 
+    # flush: an einer Pipe bliebe sonst alles bis zum Ende der Quarantaene im
+    # Puffer -- der Aufruf saehe wie ein Haenger aus, und die Nummer fehlte.
     print(
         f"contest: {decision.reason}; Quarantaene {args.quarantine}s, "
-        "danach Entscheidung"
+        "danach Entscheidung (Lock ist bereits angelegt; "
+        "--no-contest ueberspringt das Warten)",
+        flush=True,
     )
     result = contested.contest(project_dir, lock_path, quarantine_seconds=args.quarantine)
     if result.won:
