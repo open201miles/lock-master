@@ -634,11 +634,17 @@ def _atomic_write_text(path: Path, text: str) -> None:
                 os.fsync(fh.fileno())
             except OSError:
                 pass
+        if path.exists():  # a temporary file is 0600; keep the readability of the file it replaces
+            try:
+                os.chmod(tmp_path, stat.S_IMODE(path.stat().st_mode))
+            except OSError:
+                pass
         os.replace(tmp_path, path)
         tmp_path = None
     finally:
         if tmp_path is not None:
             try:
+                os.chmod(tmp_path, stat.S_IRUSR | stat.S_IWUSR)  # Windows refuses to delete a read-only file
                 tmp_path.unlink()
             except OSError:
                 pass

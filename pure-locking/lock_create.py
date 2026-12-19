@@ -23,8 +23,11 @@ import re
 
 import contextlib
 import contested
+import lock_scan
+import os
 import platform
 import sys
+import time
 from pathlib import Path
 
 from lock_utils import created_utc_iso, is_lock_file, lock_fence, new_fence
@@ -151,6 +154,28 @@ def build_lock_body(args: argparse.Namespace, scope_label: str) -> str:
     return body
 
 
+def _discard_own_partial(lock_path: Path, body: str) -> None:
+    """Remove the file a failed write left behind -- but only if it provably is ours.
+
+    The exclusive create made the file; a write that breaks afterwards (disk full, I/O error)
+    leaves it empty or cut off. Nobody owns such a lock, and it would block the area until it
+    expires. Only content that is a prefix of our own body counts as proof: anything else
+    (another agent replaced it, --force) stays untouched.
+    """
+    for _ in range(20):  # Windows: a reader that has the lock open blocks the delete for a moment
+        try:
+            data = lock_path.read_bytes().replace(b"\r\n", b"\n")  # read again before every attempt
+            if data.endswith(b"\r"):  # cut between CR and LF of a Windows newline
+                data = data[:-1]
+            if body.encode("utf-8", "replace").startswith(data):
+                lock_path.unlink()
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(0.05)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Create a LOCK*.txt in a project directory."
@@ -260,15 +285,24 @@ def main(argv: list[str] | None = None) -> int:
     # Datei anlegt -- beide halten sich fuer den Inhaber. "x" laesst das
     # Dateisystem entscheiden, atomar und ohne Fenster.
     if args.force:
-        lock_path.write_text(body, encoding="utf-8")
+        # os.replace only needs write access to the folder; a write-protected lock stays protected.
+        if lock_path.exists() and not os.access(lock_path, os.W_OK):
+            raise SystemExit(f"error: {lock_path} is write-protected; --force does not override that")
+        # Temporary file + replace: a write that breaks half way must not truncate the old lock.
+        lock_scan._atomic_write_text(lock_path, body)
     else:
         try:
-            with lock_path.open("x", encoding="utf-8") as handle:
-                handle.write(body)
+            handle = lock_path.open("x", encoding="utf-8")
         except FileExistsError:
             raise SystemExit(
                 f"error: {lock_path} already exists (use --force to overwrite)"
             ) from None
+        try:
+            with handle:
+                handle.write(body)
+        except BaseException:  # also an unencodable character, Ctrl+C, MemoryError
+            _discard_own_partial(lock_path, body)
+            raise
     print(f"created: {lock_path}")
     print(f"fence: {args.fence}")
     print("hint: merke dir die Nummer und pruefe sie vor jedem Schreiben --")
