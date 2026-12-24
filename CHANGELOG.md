@@ -26,6 +26,21 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 - With piped output `lock_create.py` printed nothing until the quarantine of a contested lock (300 s by default) was over: the call looked hung, callers with a shorter timeout killed it, and the fence number was lost although the lock existed. The fence and the wait are now written before the wait starts, and the message names `--no-contest` and says that the lock is not decided yet. A reader that has already closed the pipe does not stop the contest.
 
+### Hook: fewer false alarms about a push (T-20261224-306521412)
+
+- Lines that upload nothing were denied with "could not resolve the repository of this git push" because the letters
+  occurred somewhere: `gh repo list <org> --json name,pushedAt`, `sed -n '/push/,$p' notes.md`, `ls push-tools`,
+  `find . -name "*push*"`.
+- `pushed`, `pusher`, `pushes`, `pushing` and `pushover` (also inside a longer name) no longer count as a push. This is
+  a list, not a word boundary: `git pushall`, `gpush` or `npm run push-all` are common names for a real push and stay
+  denied when they cannot be resolved.
+- Plain readers are data commands now: `ls`, `gh repo|run|release|workflow list|view`, `gh search`, `find` without an
+  action, `rg` without `--pre`, and `sed` with literal arguments that only prints, deletes or replaces. `sed -i`, `sed -f`,
+  sed's `e`/`w`, a `[...]` in its pattern, an option behind the first operand (the sed of macOS ends its options there),
+  `find -exec`/`-delete`, `gh repo create --push` and `gh repo sync` are read as
+  before.
+- The denial quotes the spot that was read as a push and says what to use when it is only text.
+
 ### Watcher: keep the twin index current
 
 - After every complete full scan the watcher calls `lock_scan.write_twin_index` with the directories the scan walked. Before, only a manual `lock_scan.py --write-cache` wrote `TWIN-INDEX.<HOST>.json`, so each new `REPO.pointer.json` (Plan-D switch, mirror wave) stayed `index-unmapped` and failed closed until someone rebuilt the index. A scan with a root cut off by its time budget never writes the index (it would drop that root's twins); the write happens only when the content changed.

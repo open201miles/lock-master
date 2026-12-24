@@ -97,8 +97,8 @@ OPERATORS = sorted(("&&", "||", ";;&", ";;", ";&", "|&", "<<<", "<<-", "<<", ">>
 REDIRECTS = {"<", ">", ">>", ">|", "<>", "<&", ">&", "&>", "&>>", "<<", "<<-", "<<<"}
 FILE_WRITES = {">", ">>", ">|", "<>", "&>", "&>>"}  # and `>&` followed by a file name
 SEPARATORS = {";", "\n", "&&", "|", "|&"}  # ||, &, ;;, ( and ) leave a found push unresolved
-DATA_COMMANDS = {"echo", "printf", "cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "tee", "cut"}  # run nothing
-# they read
+DATA_COMMANDS = {"echo", "printf", "cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "tee", "cut",
+                 "ls"}  # run nothing they read
 # A later pipeline stage must only pass on what it reads (review #74): a data command or one of these filters. Not on
 # the list: anything with a file target or a program option. `sort` counts without -o/--output/--compress-program,
 # `uniq` without an input or output file (_filters).
@@ -174,6 +174,16 @@ GIT_DATA = {"add", "branch", "checkout", "commit", "diff", "log", "show", "stash
             "worktree", "rev-parse", "rev-list", "merge-base"}  # not
 # grep: `git grep -O<pager>` runs its value through the shell
 GH_DATA = {"api", "issue", "pr"}
+# Not the whole command: `gh repo create --push` and `gh repo sync` upload (T-20261224-306521412)
+GH_READ = {(c, v) for c in ("repo", "run", "release", "workflow") for v in ("list", "view")}
+# sed, find and rg run or write something only through these; anything else about them is read (_reads_only)
+FIND_ACTS = ("-exec", "-ok", "-delete", "-fprint", "-fls")
+# no bare `[` in a pattern: inside [...] sed reads the delimiter as a plain character and the step ends elsewhere
+_SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n\[]|\\[^\n])*/)"
+_SED_STEP = (rf"\s*(?:{_SED_ADDR}(?:,{_SED_ADDR})?)?\s*(?:[pdq=]"
+             r"|s([/|#,@])(?:(?!\1)[^\\\n\[]|\\[^\n])*\1(?:(?!\1)[^\\\n]|\\[^\n])*\1[gpiI0-9]*)\s*")
+SED_STEP = re.compile(_SED_STEP)  # print, delete, quit, replace: no `e`, `w` or `r`, neither as command nor as flag
+SED_OPTION = re.compile(r"-[nErsuz]*(e?)")
 GIT_READ = {"status", "diff", "log", "show", "rev-parse", "rev-list", "merge-base", "add"}  # move no branch, no HEAD
 LIVE = ("$(", "`", "${")  # expansions that run commands inside an unquoted heredoc body
 MENTION_NOISE = re.compile(r"\\\n|\$?['\"]|[\\`]")  # what bash removes inside a word: pu''sh, p\ush, pu\<newline>sh
@@ -363,12 +373,29 @@ def _name(token: str) -> str:
     return token.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
 
 
+# Words that only contain the letters: pushedAt, pushed_at, pushing, pushover. A list, no word boundary: `git pushall`,
+# `gpush` and `npm run push-all` are usual names for a real push. Taken out before the noise, so that only letters
+# written in one piece count as such a word (`git push`ed keeps its backtick in between and stays a mention).
+PUSH_WORDS = re.compile(r"push(?:e[drs]|ing|over)", re.IGNORECASE)
+
+
 def _mentions(text: str, noise: re.Pattern = MENTION_NOISE) -> bool:
     """Does the text say `push`, also spelled across quotes or escapes (`noise`: what the shell removes inside a
     word)? Only such commands are checked for a push (a push spelled without the letters -- a variable, an alias in
     the git config, a script file -- is out of reach, as it always was; the hook guards against accidental pushes, it
     is no sandbox)."""
-    return "push" in noise.sub("", text).lower()
+    return "push" in noise.sub("", PUSH_WORDS.sub(" ", text)).lower()
+
+
+def _where(command: str) -> str:
+    """The spot a denied command was read as a push, for the message: the hook also stops lines that upload nothing."""
+    plain = PUSH_WORDS.sub(lambda m: "_" * len(m[0]), command)
+    at = plain.lower().find("push")
+    if at < 0:
+        return "It has a git subcommand, or a push spelled across quotes, that is only known when it runs."
+    spot = CONTROL.sub(" ", command[max(0, at - 30):at + 34]).strip()
+    return (f"Read as a push: `{spot}`. If that is only text, nothing was uploaded: read the file with a plain "
+            "command or the Read and Grep tools.")
 
 
 class _Unsupported(ValueError):
@@ -570,6 +597,43 @@ def _directory(base: Path, value: str) -> Path | None:
     return path if path.is_dir() else None
 
 
+def _reads_only(name: str | None, args: list[str]) -> bool:
+    """Do these literal arguments make sed, find, rg or gh a plain reader? sed: only SED_STEPs, no -i, -f or long
+    option; find: none of FIND_ACTS; rg: no program for its input; gh: GH_READ or a search."""
+    if name == "gh":
+        return tuple(args[:2]) in GH_READ or args[:1] == ["search"]
+    if name == "find":
+        return not any(a.startswith(FIND_ACTS) for a in args)
+    if name == "rg":
+        return not any(a.startswith(("--pre", "--hostname-bin")) for a in args)
+    if name != "sed":
+        return False
+    scripts, files, i = [], [], 0
+    while i < len(args):
+        option = SED_OPTION.fullmatch(args[i])
+        if files and option:  # BSD sed and POSIXLY_CORRECT stop reading options here, so the first operand is the script
+            return False
+        if option and option[1]:
+            i += 1
+            scripts += args[i:i + 1] or [""]
+        elif not option:
+            files.append(args[i])
+        i += 1
+    scripts = scripts or files[:1]
+    return bool(scripts) and not any(f.startswith("-") for f in files) and all(map(_sed_reads, scripts))
+
+
+def _sed_reads(script: str) -> bool:
+    at = 0
+    while step := SED_STEP.match(script, at):
+        if step.end() == len(script):
+            return True
+        if script[step.end()] != ";":
+            return False
+        at = step.end() + 1
+    return False
+
+
 def _kind(cmd: _Cmd) -> tuple[int, str | None, int | None, list[str] | None, str]:
     """(index of the command word after leading assignments, the program it names, git: the subcommand's index and
     the `-C` values in order -- None when another global option is used --, and the kind: push, data (prints or
@@ -595,7 +659,8 @@ def _kind(cmd: _Cmd) -> tuple[int, str | None, int | None, list[str] | None, str
     if bare and not assigns and (name in DATA_COMMANDS
                  or (name == "git" and chain is not None and sub is not None and cmd.literal[sub]
                      and words[sub] in GIT_DATA and not any(w.startswith("--output") for w in words[sub + 1:]))
-                 or (name == "gh" and h + 1 < len(words) and cmd.literal[h + 1] and words[h + 1] in GH_DATA)):
+                 or (name == "gh" and h + 1 < len(words) and cmd.literal[h + 1] and words[h + 1] in GH_DATA)
+                 or (h == 0 and all(cmd.literal) and _reads_only(name, words[1:]))):
         return h, name, sub, chain, "data"
     # only the builtin moves: `cd.exe`, `CD`, `/usr/bin/cd` fail or run in a child (measured with Git Bash)
     return h, name, sub, chain, "git" if name == "git" else "cd" if words[h] == "cd" else "other"
@@ -1993,7 +2058,8 @@ def pretooluse(payload: dict) -> dict | None:
             continue
         if path == UNRESOLVED:
             return deny("lock-master: could not resolve the repository of this git push; run it as a plain "
-                        "`git push` from the repository directory." if op == "push" else
+                        "`git push` from the repository directory. "
+                        + _where(str((payload.get("tool_input") or {}).get("command") or "")) if op == "push" else
                         "lock-master: could not read which file this edit touches (an apply_patch without "
                         "readable file headers or an incomplete path field: name the file).")
         locks, top = lu.active_locks_for_path(path), None
