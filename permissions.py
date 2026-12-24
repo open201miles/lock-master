@@ -21,7 +21,11 @@ import importlib.util
 import sys
 from pathlib import Path
 
-_REAL = Path(__file__).resolve().parent / "permission-control" / "permissions.py"
+_HERE = Path(__file__).resolve().parent
+_REAL = _HERE / "permission-control" / "permissions.py"
+_INSTALLED = _HERE / "_lock_master_permissions" / "permissions.py"  # wheel: permission-control/ is shipped under this name
+if not _REAL.is_file() and _INSTALLED.is_file():
+    _REAL = _INSTALLED
 
 if not _REAL.is_file():  # pragma: no cover - Schutz vor Teilentnahme des Roots
     raise ImportError(

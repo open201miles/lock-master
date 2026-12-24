@@ -24,7 +24,11 @@ import importlib.util
 import sys
 from pathlib import Path
 
-_REAL = Path(__file__).resolve().parent / "pure-locking" / "bulk_lock.py"
+_HERE = Path(__file__).resolve().parent
+_REAL = _HERE / "pure-locking" / "bulk_lock.py"
+_INSTALLED = _HERE / "_lock_master_pure" / "bulk_lock.py"  # wheel: pure-locking/ is shipped under this name
+if not _REAL.is_file() and _INSTALLED.is_file():
+    _REAL = _INSTALLED
 
 if not _REAL.is_file():  # pragma: no cover - Schutz vor Teilentnahme des Roots
     raise ImportError(
