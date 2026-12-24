@@ -123,6 +123,9 @@ py-modules = [
 # Hyphenated source directories are not importable package names; the root shims
 # look for them under these private names once installed.
 packages = ["_lock_master_team", "_lock_master_pure", "_lock_master_permissions"]
+# Code only: MANIFEST.in grafts whole directories, and a used clone holds private
+# files there (pure-locking/lock_roots.json) that must not reach a wheel.
+include-package-data = false
 
 [tool.setuptools.package-dir]
 _lock_master_team = "team-lock/_lock_master_team"

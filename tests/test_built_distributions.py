@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import venv
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,7 @@ def distributions(tmp_path_factory) -> dict[str, Path]:
     source = tmp / "source"  # a copy, so stale build/ or egg-info in the clone cannot leak into the artifacts
     shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns(
         ".git", ".pytest*", ".ruff_cache", "__pycache__", "build", "dist", "*.egg-info", "LOCK*.txt"))
+    (source / "pure-locking" / "lock_roots.json").write_text("{}", encoding="utf-8")  # private, gitignored
     python, _ = _venv(tmp / "build-env")
     _pip_install(python, "setuptools>=77", "wheel", cwd=tmp)
     out = tmp / "out"
@@ -96,3 +98,9 @@ def test_installed_distribution_loads_every_module(kind, distributions, tmp_path
     assert created.returncode == 0, created.stdout + created.stderr
     locked = _run(*check, cwd=tmp_path)
     assert locked.returncode == 1, locked.stdout + locked.stderr
+
+
+def test_wheel_carries_no_data_files_from_the_source_directories(distributions):
+    with zipfile.ZipFile(distributions["wheel"]) as wheel:
+        extra = [n for n in wheel.namelist() if ".dist-info/" not in n and not n.endswith(".py")]
+    assert not extra
