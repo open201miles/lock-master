@@ -121,7 +121,11 @@ def _is_directory_redirect(path: Path) -> bool:
     surrogates* redirect path lookup; ordinary cloud tags do not. An unreadable
     or unclassified reparse tag cannot prove that a subtree is complete.
     """
-    info = path.lstat()
+    return _is_redirect_stat(path.lstat())
+
+
+def _is_redirect_stat(info: os.stat_result) -> bool:
+    """Classify an lstat result, or DirEntry.stat(follow_symlinks=False)."""
     if stat.S_ISLNK(info.st_mode):
         return True
     attributes = getattr(info, "st_file_attributes", 0)
@@ -291,14 +295,19 @@ def _descendant_locks(target: Path, now: datetime, limit: int | None = None,
                             or _is_excluded_child_dir(parent_name, entry.name)):
                         continue
                     try:
+                        # Windows delivers this stat with the directory listing;
+                        # an lstat per file dominated the walk on large trees.
+                        info = entry.stat(follow_symlinks=False)
+                        redirect = _is_redirect_stat(info)
+                        if not redirect and not stat.S_ISDIR(info.st_mode):
+                            continue
                         child_path = Path(entry.path)
-                        if _is_directory_redirect(child_path):
+                        if redirect:
                             if (_verified_regular_file_link(child_path)
                                     or _redirect_stays_in_tree(child_path, root)):
                                 continue
                             return DescendantResult(hits, False, "directory-redirect")
-                        if entry.is_dir():
-                            children.append(child_path)
+                        children.append(child_path)
                     except OSError:
                         return DescendantResult(hits, False, "unreadable-directory")
         except OSError:
