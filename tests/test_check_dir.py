@@ -688,6 +688,24 @@ class TestExplicitProtectedPaths:
             assert lock_scan._is_directory_redirect(link)
             os.rmdir(link)
 
+    def test_walk_needs_no_lstat_per_file(self, tmp_path, monkeypatch, capsys):
+        # T-20261128-909000315: one lstat per file pushed large trees over the walk timeout.
+        nested = tmp_path / "src"
+        nested.mkdir()
+        for number in range(20):
+            (nested / f"file{number}.txt").write_text("x", encoding="utf-8")
+        checked = []
+        original = lock_scan._is_directory_redirect
+
+        def counted(path):
+            checked.append(Path(path).name)
+            return original(path)
+
+        monkeypatch.setattr(lock_scan, "_is_directory_redirect", counted)
+        assert _check_dir(tmp_path, True, False) == 0
+        assert json.loads(capsys.readouterr().out)["descendants_complete"] is True
+        assert not [name for name in checked if name.startswith("file")]
+
     def test_unreadable_nested_lock_lookup_is_incomplete(self, tmp_path, monkeypatch, capsys):
         child = tmp_path / "unreadable"
         child.mkdir()

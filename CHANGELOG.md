@@ -7,6 +7,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### `--check-dir`: no extra file-system query per file (T-20261128-909000315)
+
+- The descendant walk classified every entry with its own `lstat`. It now uses the file information that the directory listing already contains. Which links are followed, skipped or reported as undetermined has not changed.
+
 ### Write paths: fault-injection tests and two fixes in `lock_create` (T-20261208-625953701)
 
 - New `tests/test_fault_injection_writes.py` breaks the write of `lock_create` (exclusive create and `--force`), `lock_scan._atomic_write_text` (cache, twin index) and the Team-Lock replace with `ENOSPC`, `EIO` (fsync) and `PermissionError` (replace). Each case checks that the old content is byte-identical, the call fails, and no temporary file is left.
