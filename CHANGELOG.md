@@ -7,6 +7,19 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Hook: fewer false alarms about a push (T-20261224-306521412)
+
+- Lines that upload nothing were denied with "could not resolve the repository of this git push" because the letters
+  occurred somewhere: `gh repo list <org> --json name,pushedAt`, `sed -n '/push/,$p' notes.md`, `ls push-tools`,
+  `find . -name "*push*"`.
+- `pushed`, `pusher`, `pushes`, `pushing` and `pushover` (also inside a longer name) no longer count as a push. This is
+  a list, not a word boundary: `git pushall`, `gpush` or `npm run push-all` are common names for a real push and stay
+  denied when they cannot be resolved.
+- Plain readers are data commands now: `ls`, `gh repo|run|release|workflow list|view`, `gh search`, `find` without an
+  action, `rg` without `--pre`, and `sed` with literal arguments that only prints, deletes or replaces. `sed -i`, `sed -f`,
+  sed's `e`/`w`, `find -exec`/`-delete`, `gh repo create --push` and `gh repo sync` are read as before.
+- The denial quotes the spot that was read as a push and says what to use when it is only text.
+
 ### Write paths: fault-injection tests and two fixes in `lock_create` (T-20261208-625953701)
 
 - New `tests/test_fault_injection_writes.py` breaks the write of `lock_create` (exclusive create and `--force`), `lock_scan._atomic_write_text` (cache, twin index) and the Team-Lock replace with `ENOSPC`, `EIO` (fsync) and `PermissionError` (replace). Each case checks that the old content is byte-identical, the call fails, and no temporary file is left.
