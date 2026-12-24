@@ -611,6 +611,8 @@ def _reads_only(name: str | None, args: list[str]) -> bool:
     scripts, files, i = [], [], 0
     while i < len(args):
         option = SED_OPTION.fullmatch(args[i])
+        if files and option:  # BSD sed and POSIXLY_CORRECT stop reading options here, so the first operand is the script
+            return False
         if option and option[1]:
             i += 1
             scripts += args[i:i + 1] or [""]

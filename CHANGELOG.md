@@ -27,7 +27,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   denied when they cannot be resolved.
 - Plain readers are data commands now: `ls`, `gh repo|run|release|workflow list|view`, `gh search`, `find` without an
   action, `rg` without `--pre`, and `sed` with literal arguments that only prints, deletes or replaces. `sed -i`, `sed -f`,
-  sed's `e`/`w`, a `[...]` in its pattern, `find -exec`/`-delete`, `gh repo create --push` and `gh repo sync` are read as
+  sed's `e`/`w`, a `[...]` in its pattern, an option behind the first operand (the sed of macOS ends its options there),
+  `find -exec`/`-delete`, `gh repo create --push` and `gh repo sync` are read as
   before.
 - The denial quotes the spot that was read as a push and says what to use when it is only text.
 

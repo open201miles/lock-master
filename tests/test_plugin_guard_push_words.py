@@ -33,6 +33,8 @@ MAY_UPLOAD = [
     "sed '/[/p;s/]/e git push/' f", "sed '/[]/p;s/]/e git push/' f", "sed '/[^/p;s/]/e git push/' f",
     "sed '/[[:alpha:]/p;s/]/e git push/' f", "echo 'git push ]' | sed '/[/p;s/]/w d/p'; sh d/p",
     "echo 'git push /' | sed 's/[/]/g;s/w d//p'; sh d/p", "sed 's|[|]|x|;s|e git push||' f",
+    # an option behind the first operand: the sed of macOS takes that operand as the script
+    "sed 's/.*/git push/w d/p' -e p f; sh d/p", "sed 's/x/git push/e' -ne p f", "sed 's/x/git push/w d' -n -e p f",
     "(cd x; git push)", "g=git; $g push", "s=push; git $s", "bash <<'E'\ngit push\nE", "ls $(git push)",
     "RIPGREP_CONFIG_PATH=x rg push a", "./sed -n /push/p a", "ls() { sh; }; echo git push | ls",
 ]
