@@ -17,6 +17,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - `lock_create.py`: when the write after the exclusive create broke (disk full), an empty or cut-off `LOCK.txt` stayed behind and blocked the area for nobody. It is now removed again, but only if its content is a prefix of the body this call was writing; any other content is never touched. This also holds for Ctrl+C, a character that cannot be encoded, and on Windows while another process has the file open (up to 20 attempts).
 - `lock_create.py --force` truncated the existing lock in place (`Path.write_text`); a failing write lost the old lock. It now goes through the temporary file + `os.replace` of `lock_scan._atomic_write_text`, which keeps the permission bits of the file it replaces. A write-protected lock is refused as before, and a refused replace leaves no temporary file.
 
+### Installed package: every module loads again (T-20261224-376388532)
+
+- The wheel installed cleanly, but `import lock_scan` (and six other modules) failed with `Teilmodul ... fehlt`: the root shims point into `pure-locking/` and `permission-control/`, which were not part of the package. They now ship as the private packages `_lock_master_pure` and `_lock_master_permissions`, and the shims fall back to them. Clones and partial deployments behave as before.
+- New `tests/test_built_distributions.py` builds wheel and sdist, installs each into an empty venv and loads every py-module; it skips with a reason when the package index is unreachable.
+
 ### lock_create: the quarantine wait is visible (T-20261213-783481890)
 
 - With piped output `lock_create.py` printed nothing until the quarantine of a contested lock (300 s by default) was over: the call looked hung, callers with a shorter timeout killed it, and the fence number was lost although the lock existed. The fence and the wait are now written before the wait starts, and the message names `--no-contest` and says that the lock is not decided yet. A reader that has already closed the pipe does not stop the contest.
