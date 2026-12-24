@@ -178,9 +178,10 @@ GH_DATA = {"api", "issue", "pr"}
 GH_READ = {(c, v) for c in ("repo", "run", "release", "workflow") for v in ("list", "view")}
 # sed, find and rg run or write something only through these; anything else about them is read (_reads_only)
 FIND_ACTS = ("-exec", "-ok", "-delete", "-fprint", "-fls")
-_SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n]|\\[^\n])*/)"
+# no bare `[` in a pattern: inside [...] sed reads the delimiter as a plain character and the step ends elsewhere
+_SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n\[]|\\[^\n])*/)"
 _SED_STEP = (rf"\s*(?:{_SED_ADDR}(?:,{_SED_ADDR})?)?\s*(?:[pdq=]"
-             r"|s([/|#,@])(?:(?!\1)[^\\\n]|\\[^\n])*\1(?:(?!\1)[^\\\n]|\\[^\n])*\1[gpiI0-9]*)\s*")
+             r"|s([/|#,@])(?:(?!\1)[^\\\n\[]|\\[^\n])*\1(?:(?!\1)[^\\\n]|\\[^\n])*\1[gpiI0-9]*)\s*")
 SED_STEP = re.compile(_SED_STEP)  # print, delete, quit, replace: no `e`, `w` or `r`, neither as command nor as flag
 SED_OPTION = re.compile(r"-[nErsuz]*(e?)")
 GIT_READ = {"status", "diff", "log", "show", "rev-parse", "rev-list", "merge-base", "add"}  # move no branch, no HEAD

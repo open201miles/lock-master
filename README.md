@@ -394,8 +394,9 @@ targets are literal; these it does not see, on purpose:
 Words that only contain the letters (`pushedAt`, `pushed_at`, `pushing`, `pushover`) are no mention of a push; names such
 as `pushall` or `gpush` stay one, since they usually are aliases for it. Plain readers are data commands: `ls`,
 `gh repo|run|release|workflow list|view`, `gh search`, `find` without `-exec`/`-ok`/`-delete`/`-fprint`/`-fls`, `rg`
-without `--pre`, and `sed` with literal arguments that only prints, deletes or replaces (no `-i`, `-f`, `e`, `w`). A
-denial quotes the spot that was read as a push.
+without `--pre`, and `sed` with literal arguments that only prints, deletes or replaces (no `-i`, `-f`, `e`, `w`, and no
+`[...]` in the pattern). A denial quotes the spot that was read as a push. Not seen, on purpose: a line that builds the
+command out of such a word when it runs (`x='git pushed'; ${x%ed}`), and one that runs the content of a file.
 
 Text about a push is no push: `agy -p "... Do NOT run git push ..."`, `usmc note "... git push ..."` or
 `rg "git push"` pass, with or without a lock. That holds for an argument with a blank in it, given to a program named

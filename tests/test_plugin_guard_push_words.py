@@ -19,7 +19,7 @@ READS = [
     "gh search prs push --owner a", "gh release list | grep push", "ls push-tools", "ls -la hooks/pre-push",
     'find . -name "*push*" -type f', 'find . -name "*push*" | sort | head -5', "rg push plugin", "rg -n push -g '*.py' .",
     "sed -n 's/push/PUSH/gp' a.txt", "sed -E 's#git (push|pull)#x#; /push/d' a.txt | head", "sed -ne '/push/p' -e 1q a.txt",
-    "git log --oneline | sed 's/push/x/'",
+    "git log --oneline | sed 's/push/x/'", r"sed -n '/\[push/p; s/a/[push]/p' a.txt",
 ]
 MAY_UPLOAD = [
     "git pushall", "gpush", "npm run push-all", "make autopush", "git push`echo`ed", "x='git push'ed; ${x%ed}",
@@ -29,6 +29,10 @@ MAY_UPLOAD = [
     "sed -f push.sed a", "sed 's/x/git push/e' a", "sed '1e git push' a", "sed 's/x/push/w run.sh' a", "sed -n '/push/w a.sh' b",
     "sed '1p;s/x/push/e' a", "sed --in-place s/a/push/ run.sh", 'sed "$push" a', "sed s/a/push/ x -i",
     "sed 's/pull/push/' a.sh | sh", "sed 's/pull/push/' a.sh > b.sh; sh b.sh", "ls push | sh", "ls push | xargs sh",
+    # inside [...] the delimiter is a plain character: sed runs or writes what looks like a replacement here
+    "sed '/[/p;s/]/e git push/' f", "sed '/[]/p;s/]/e git push/' f", "sed '/[^/p;s/]/e git push/' f",
+    "sed '/[[:alpha:]/p;s/]/e git push/' f", "echo 'git push ]' | sed '/[/p;s/]/w d/p'; sh d/p",
+    "echo 'git push /' | sed 's/[/]/g;s/w d//p'; sh d/p", "sed 's|[|]|x|;s|e git push||' f",
     "(cd x; git push)", "g=git; $g push", "s=push; git $s", "bash <<'E'\ngit push\nE", "ls $(git push)",
     "RIPGREP_CONFIG_PATH=x rg push a", "./sed -n /push/p a", "ls() { sh; }; echo git push | ls",
 ]
