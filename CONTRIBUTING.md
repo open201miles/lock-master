@@ -16,7 +16,7 @@ Welcome! We welcome contributions to `lock-master` (Portable, zero-dependency mu
 7. **Declarative Permission Engine (`INV-PERM-07`)**: Rule evaluations against `LOCK.permissions.json` enforce strict priority ordering (`deny` > `ask` > `allow` > default) with deterministic path matching.
 8. **Read-Only Inspection & Atomic Cache (`INV-AUDIT-08`)**: Status queries and scanner operations (`lock_scan.py`) operate in pure read-only mode; cache files (`LOCK-CACHE.md`) are written atomically without perturbing active locks.
 9. **100% Permissive Dependency Stack (`INV-LIC-09`)**: Core runtime has zero external dependencies (`dependencies = []`); development tools are strictly MIT, Apache-2.0, PSFL, and BSD-3-Clause audited with full attribution in [NOTICE](NOTICE).
-10. **Dual Security SLA (`INV-SLA-10`)**: We commit to a 48h acknowledgment and 5-business-day triage SLA, with a 30-day remediation timeline pursuant to [SECURITY.md](SECURITY.md).
+10. **Dual Security SLA (`INV-SLA-10`)**: We aim for a 48h acknowledgment and 5-business-day triage SLA, with a 30-day remediation timeline pursuant to [SECURITY.md](SECURITY.md).
 11. **Clean Code & Regression Testing**: Every feature, enhancement, or fix must include regression tests in `tests/`. Keep test coverage at a 100% pass rate.
 12. **Bilingual Parity**: Maintain synchronized structural and navigational parity across `README.md` and `README_de.md` (18-point dual anchors `sec-01` through `sec-18`).
 
@@ -97,7 +97,7 @@ By contributing to `lock-master`, you agree that your contributions will be lice
 7. **Deklarative Rechteverwaltung (`INV-PERM-07`)**: Regelauswertungen gegen `LOCK.permissions.json` erzwingen strikte Prioritäten (`deny` > `ask` > `allow` > default) mit deterministischem Pfadabgleich.
 8. **Reine Lese-Inspektion & atomarer Cache (`INV-AUDIT-08`)**: Statusabfragen und Scanner-Läufe (`lock_scan.py`) arbeiten rein lesend; Cache-Dateien (`LOCK-CACHE.md`) werden atomar geschrieben, ohne aktive Sperren zu verändern.
 9. **100% permissiver Abhängigkeits-Stack (`INV-LIC-09`)**: Die Kernlaufzeit besitzt keinerlei externe Abhängigkeiten (`dependencies = []`); Entwicklungswerkzeuge sind strikt MIT-, Apache-2.0-, PSFL- und BSD-3-Clause-auditiert mit vollständiger Nennung in [NOTICE](NOTICE).
-10. **Duale Sicherheits-SLA (`INV-SLA-10`)**: Verbindliche Zusage von 48h Reaktionszeit, 5 Werktagen Triage-Bewertung und 30 Tagen Behebungsfrist gemäß [SECURITY.md](SECURITY.md).
+10. **Duale Sicherheits-SLA (`INV-SLA-10`)**: Zielvorgabe von 48h Reaktionszeit, 5 Werktagen Triage-Bewertung und 30 Tagen Behebungsfrist gemäß [SECURITY.md](SECURITY.md).
 11. **Sauberer Code & Regressionstests**: Jede Änderung erfordert begleitende Tests in `tests/`. Die Testsuite muss zu 100% grün bleiben.
 12. **Bilinguale Parität**: Strukturelle und navigatorische Parität zwischen `README.md` und `README_de.md` (18-Punkte Dual-Anker `sec-01` bis `sec-18`) ist zwingend einzuhalten.
 

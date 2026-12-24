@@ -87,22 +87,6 @@ def test_readme_badges_and_ecosystem_parity():
     """Verify that README.md and README_de.md include language switchers, up-to-date badges, and sibling matrices."""
     for filename in ("README.md", "README_de.md"):
         content = (ROOT / filename).read_text(encoding="utf-8")
-        assert (
-            "tests-513%20passed" in content
-            or "tests-466%20passed" in content
-            or "tests-282%20passed" in content
-            or "tests-276%20passed" in content
-            or "tests-274%20passed" in content
-            or "tests-270%20passed" in content
-            or "tests-264%20passed" in content
-            or "tests-246%20passed" in content
-            or "tests-240%20passed" in content
-            or "tests-239%20passed" in content
-            or "tests-233%20passed" in content
-            or "tests-228%20passed" in content
-            or "tests-212%20passed" in content
-            or "pytest-passing" in content
-        )
         assert "1.11.0" in content
         assert "ellmos--ai" in content
         assert "open--bricks" in content
@@ -270,7 +254,7 @@ def test_third_party_licenses_metadata():
     assert "MIT License" in content
     assert "pytest" in content
     assert "ruff" in content
-    assert "security@open-bricks.org" in content
+    assert "kontakt@lukas-geiger-ai.de" in content
 
 
 def test_marketing_log_present():
@@ -325,10 +309,7 @@ def test_security_policy_bilingual_parity():
     content = sec_file.read_text(encoding="utf-8")
     assert "## English" in content
     assert "## Deutsch" in content
-    assert "security@open-bricks.org" in content
-    assert "security@ellmos.ai" in content
-    assert "support@lukasgeiger.com" in content
-    assert "lukas@open-bricks.org" in content
+    assert "kontakt@lukas-geiger-ai.de" in content
     assert "1.6.x" in content
     assert "48 hours" in content or "48 Stunden" in content
     assert "5 business days" in content or "5 Werktagen" in content

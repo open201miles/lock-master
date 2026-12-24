@@ -1,5 +1,9 @@
 # Security Policy / Sicherheitsrichtlinie
 
+> **Response times:** This is a small open-source project. All response times named in this repository are goals, not commitments.
+>
+> **Antwortzeiten:** Dies ist ein kleines Open-Source-Projekt. Alle in diesem Repository genannten Antwortzeiten sind Ziele, keine Zusagen.
+
 [English](#english) | [Deutsch](#deutsch)
 
 ---
@@ -22,10 +26,7 @@ If you discover a potential security vulnerability in `lock-master`, please repo
 2. **Preferred Method**: Use GitHub Private Vulnerability Reporting via  
    [Security Advisories](https://github.com/open201miles/lock-master/security/advisories) → *New draft security advisory*.
 3. **Alternative Method**: Contact the maintainers directly via email:
-   - `security@open-bricks.org` (Roof organization security contact)
-   - `security@ellmos.ai`
-   - `support@lukasgeiger.com`
-   - `lukas@open-bricks.org`
+   - `kontakt@lukas-geiger-ai.de` (Roof organization security contact)
 
 Include detailed reproduction steps, environment details (OS, Python version), affected lock types, and an impact assessment.
 
@@ -37,7 +38,7 @@ Include detailed reproduction steps, environment details (OS, Python version), a
 - **Atomic Locking & File Collision Resilience**: Exclusive lock creation relies on atomic filesystem semantics (`open("x")`) where supported, preventing race conditions between concurrent agents.
 - **Safe Stale Lock Pruning**: The `prune_stale_locks.py` tool includes `--dry-run` inspection mode so maintainers and automated supervisors can preview deletions before unlinking files.
 
-### Response Time & SLA Commitments
+### Response Time & SLA Goals
 
 - **Initial Response**: Within 48 hours for acknowledgment of submitted vulnerability reports.
 - **Technical Triage**: Within 5 business days with vulnerability confirmation and severity rating.
@@ -63,10 +64,7 @@ Wenn Sie eine Sicherheitslücke in `lock-master` entdecken, melden Sie diese bit
 2. **Bevorzugter Weg**: Nutzen Sie die private Sicherheitsberatung auf GitHub via  
    [Security Advisories](https://github.com/open201miles/lock-master/security/advisories) → *New draft security advisory*.
 3. **Alternativer Weg**: Kontaktieren Sie uns direkt per E-Mail:
-   - `security@open-bricks.org` (Sicherheitskontakt der Dachorganisation)
-   - `security@ellmos.ai`
-   - `support@lukasgeiger.com`
-   - `lukas@open-bricks.org`
+   - `kontakt@lukas-geiger-ai.de` (Sicherheitskontakt der Dachorganisation)
 
 Bitte geben Sie eine genaue Problembeschreibung, Reproduktionsschritte, Betriebssystem-/Python-Version und das erwartete Sicherheitsrisiko an.
 

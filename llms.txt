@@ -130,7 +130,7 @@ shims that load the real modules from their stack sub-modules.
 - **INV-PERM-07**: Declarative Permission Engine (`LOCK.permissions.json` evaluation).
 - **INV-AUDIT-08**: Read-Only Inspection & Atomic Cache (`lock_scan.py` & `LOCK-CACHE.md`).
 - **INV-LIC-09**: 100% Permissive Audited Stack (Python stdlib, MIT/PSFL, zero copyleft).
-- **INV-SLA-10**: Dual Security Response SLA (48h response / 5d triage commitment).
+- **INV-SLA-10**: Dual Security Response SLA (48h response / 5d triage goal).
 
 ## Lock file format
 

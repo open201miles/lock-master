@@ -3,23 +3,17 @@
 # lock-master
 
 [![CI](https://github.com/open201miles/lock-master/actions/workflows/tests.yml/badge.svg)](https://github.com/open201miles/lock-master/actions/workflows/tests.yml)
-[![Tests](https://img.shields.io/badge/tests-513%20passed%20%7C%20100%25%20green-brightgreen.svg)](#tests-ausführen)
 [![Python 3.10 | 3.11 | 3.12 | 3.13](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/downloads/)
 [![Plattform: Windows | Linux | macOS](https://img.shields.io/badge/Plattform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](https://github.com/open201miles/lock-master)
 [![Code style: Ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
-[![Privatsphäre: Zero-Egress](https://img.shields.io/badge/Privatsph%C3%A4re-100%25%20Offline%20%7C%20Zero--Egress-success.svg)](SECURITY.md)
 [![Sicherheit: Local-First](https://img.shields.io/badge/Sicherheit-Local--First%20%7C%20Zero--Dependency-blue.svg)](SECURITY.md)
-[![Sicherheits-SLA](https://img.shields.io/badge/Sicherheits--SLA-48h%20%2F%205d-blue.svg)](SECURITY.md)
-[![Level 1 SBOM](https://img.shields.io/badge/Level%201%20SBOM-Auditiert%20%7C%20Text--Begleitdatei-brightgreen.svg)](THIRD_PARTY_LICENSES.txt)
 [![RunAsInvoker](https://img.shields.io/badge/RunAsInvoker-Zertifiziert-success.svg)](THIRD_PARTY_LICENSES.md)
 [![Attribution: NOTICE](https://img.shields.io/badge/Attribution-NOTICE-blue.svg)](NOTICE)
-[![Third-Party Auditiert](https://img.shields.io/badge/Third--Party-Auditiert%20%7C%20100%25%20Permissiv-success.svg)](THIRD_PARTY_LICENSES.md)
 [![Marketing Log](https://img.shields.io/badge/Marketing%20Log-aktiv-blue.svg)](MARKETING-LOG.txt)
 [![Version 1.11.0](https://img.shields.io/badge/Version-1.11.0-informational.svg)](VERSION)
 [![Lizenz: MIT](https://img.shields.io/badge/Lizenz-MIT-yellow.svg)](LICENSE)
 [![Mitwirken: Willkommen](https://img.shields.io/badge/Mitwirken-Willkommen-brightgreen.svg)](CONTRIBUTING.md)
 [![LLM Indexierung](https://img.shields.io/badge/llms.txt-indexiert-purple.svg)](llms.txt)
-[![Geprüft](https://img.shields.io/badge/Gepr%C3%BCft-2026--10--03-brightgreen.svg)](https://github.com/open201miles/lock-master)
 [![ellmos-ai](https://img.shields.io/badge/Ökosystem-ellmos--ai-blue.svg)](https://github.com/ellmos-ai)
 [![open-bricks](https://img.shields.io/badge/Dachorganisation-open--bricks-orange.svg)](https://github.com/open-bricks)
 
@@ -35,8 +29,8 @@
 1. [Management-Zusammenfassung & Kernidentität](#management-zusammenfassung--kernidentitaet)
 2. [Visuelle Architektur-Topologie & Entkoppelte Schichten](#visuelle-architektur-topologie)
 3. [End-to-End Multi-Agenten-Sperr- & Lebenszyklus](#end-to-end-multi-agenten-sperr-lebenszyklus)
-4. [Zielgruppen & High-Intent SEO-Suchanfragen](#marketing--zielgruppen)
-5. [Vergleichsmatrix gegenüber Alternativen](#vergleichsmatrix-gegenueber-alternativen)
+4. [Zielgruppen](#marketing--zielgruppen)
+5. [Eigenschaften im Überblick](#vergleichsmatrix-gegenueber-alternativen)
 6. [Governance- & Laufzeit-Invarianten-Matrix](#governance--laufzeit-invarianten)
 7. [Kernfähigkeiten & Sperrtypen](#kernfaehigkeiten--sperrtypen)
 8. [Einstieg & Schnellreferenz](#einstieg)
@@ -140,7 +134,7 @@ flowchart TD
 |   * Sicherheitsmodell   : RunAsInvoker unprivilegierte Ausführung (keine UAC/sudo-Eskalation)    |
 |   * Netzwerk-Isolation  : 100% Zero-Egress, 0% Telemetrie, vollständig lokales Dateisystem       |
 |   * Cloud-Sync-Schutz   : Atomare Umbenennungen immun gegen OneDrive/Dropbox-Latenzartefakte     |
-|   * SLA-Garantie        : Verbindliche 48h Erstantwort, 5 Werktage Triage, 30 Tage Behebungs-SLA  |
+|   * SLA-Ziel        : Angestrebte 48h Erstantwort, 5 Werktage Triage, 30 Tage Behebungs-SLA       |
 +--------------------------------------------------------------------------------------------------+
 ```
 
@@ -198,7 +192,8 @@ sequenceDiagram
 
 ---
 
-## <a id="sec-04"></a><a id="marketing--zielgruppen"></a><a id="zielgruppen--auffindbarkeit"></a>4. Zielgruppen & High-Intent SEO-Suchanfragen
+<a id="4-zielgruppen--high-intent-seo-suchanfragen"></a>
+## <a id="sec-04"></a><a id="marketing--zielgruppen"></a><a id="zielgruppen--auffindbarkeit"></a>4. Zielgruppen
 
 `lock-master` wurde entwickelt, um kritische Nebenläufigkeits-, Koordinations- und Sicherheitsengpässe über vier primäre Anwenderprofile hinweg zu lösen:
 
@@ -220,35 +215,24 @@ sequenceDiagram
 ### [PERSONA-04] Enterprise-Sicherheits-, Governance- & Compliance-Beauftragte
 - **Profil**: DevSecOps-Manager, Compliance-Beauftragte und Plattform-Architekten mit Anforderungen an Nachvollziehbarkeit, Auditierbarkeit und Fail-Closed-Sicherheit.
 - **Herausforderungen**: Undurchsichtige Datenbank-Sperren erschweren das Nachvollziehen von Deadlocks. Abgestürzte Prozesse hinterlassen unklare Sperrzustände.
-- **lock-master Lösung**: Menschenlesbare ISO-Zeitstempel, deklarierte Eigentümer und Freigabebedingungen in Klartext. Deklarative Regelauswertung via `LOCK.permissions.json` (`deny` > `ask` > `allow`), deterministischer Verfall (TTL), Level 1 SBOM-Transparenz und garantierte Sicherheits-SLAs (48h Antwort / 5 Tage Triage).
-
-### High-Intent SEO-Suchanfragen (Deutsch)
-- `Multi-Agenten Datei Sperrsystem Python ohne Abhängigkeiten`
-- `Claude Code Codex gemeinsames Workspace Locking Koordination`
-- `Portables Local-First Mutex für KI Coding Agenten`
-- `Cloud-Sync tolerantes Datei Locking OneDrive Dropbox Python`
-- `Team-Lock Sub-Claims MCP Tool Mutex`
-- `Fail-Closed deklarative Dateisperren Berechtigungen JSON`
-- `Sicheres Aufräumen verwaister Sperren Python Dry-Run`
+- **lock-master Lösung**: Menschenlesbare ISO-Zeitstempel, deklarierte Eigentümer und Freigabebedingungen in Klartext. Deklarative Regelauswertung via `LOCK.permissions.json` (`deny` > `ask` > `allow`), deterministischer Verfall (TTL), Level 1 SBOM-Transparenz und angestrebte Sicherheits-SLAs (48h Antwort / 5 Tage Triage).
 
 ---
 
-## <a id="sec-05"></a><a id="vergleichsmatrix-gegenueber-alternativen"></a>5. Vergleichsmatrix gegenüber Alternativen
+## <a id="sec-05"></a><a id="vergleichsmatrix-gegenueber-alternativen"></a>5. Eigenschaften im Überblick
 
-Die folgende Matrix vergleicht `lock-master` mit traditionellen Dateisperren, verteilten Systemen und Datenbanksperren anhand unserer 10 Governance- und Laufzeit-Invarianten (`INV-LOCAL-01` bis `INV-SLA-10`):
-
-| # | Invariante & Bewertungsdimension | lock-master | OS Kernel Locking (`flock`/`fcntl`) | Verteilte Locks (Redis Redlock/etcd) | DB Advisory Locks (SQLite/Postgres) | Ad-Hoc Skripte / Shell Flag-Dateien |
-|---|:---|:---:|:---:|:---:|:---:|:---:|
-| 1 | **INV-LOCAL-01: Zero-Egress & 100% Local-First** |  Null Netzwerkaufrufe |  Nur lokaler Kernel | ❌ Erfordert Netzwerk-Daemon | ⚠️ Erfordert DB-Engine |  Lokale Dateien |
-| 2 | **INV-SEC-02: Unprivilegiertes `RunAsInvoker`** |  Benutzermodus (kein Root) |  Kernel-Berechtigungsgrenzen | ⚠️ Service-Daemon-Zugangsdaten |  DB-Benutzerrechte |  Benutzermodus |
-| 3 | **INV-FAIL-03: Fail-Closed Default-Semantik** |  Verweigerung bei Fehlern/Zweifel | ⚠️ Kernel-Fehlercodes | ⚠️ Split-Brain-Risiko bei Partition | ⚠️ Verhalten bei Verbindungsabbruch | ❌ Race Conditions / Fail-Open |
-| 4 | **INV-SCOPE-04: Hierarchisches & Scoped Locking** |  Projekt- & Komponenten-Scopes | ❌ Nur einzelne Dateideskriptoren | ⚠️ Manuelle Key-Namensräume | ⚠️ Nur Tabellen-/Zeilenscope | ❌ Statische Dateinamen |
-| 5 | **INV-TEAM-05: Cloud-Sync & Multi-Host-Toleranz** |  Host-spezifische Team-Locks | ❌ Versagt bei Cloud-Sync | ❌ Ungeeignet für lokale Sync-Ordner | ❌ Hohes DB-Korruptionsrisiko | ❌ Extrem fehleranfällig |
-| 6 | **INV-TTL-06: Deterministische TTL & Dry-Run** |  Explizite TTL & Dry-Run-Pruning | ❌ An Prozess-Lebensdauer gebunden | ⚠️ Key-TTL (kein Dry-Run-Review) | ⚠️ An Session/Verbindung gebunden | ❌ Verwaiste Sperren bleiben |
-| 7 | **INV-PERM-07: Deklarative Zugriffsberechtigungen** |  `LOCK.permissions.json` Engine | ❌ Nur OS-Dateirechte | ⚠️ ACL / Auth-Policies | ⚠️ DB-Rollenberechtigungen | ❌ Keine |
-| 8 | **INV-AUDIT-08: Menschenlesbar & Atomarer Cache** |  Klartext & `LOCK-CACHE.md` | ❌ Binärer Kernel-Zustand | ❌ Undurchsichtiger Key-Value-Store | ❌ Binäre Datenbanktabellen | ⚠️ Fragile Textdateien |
-| 9 | **INV-LIC-09: 100% Permissiv & Zero-Copyleft** |  MIT-Lizenz (0% Copyleft) |  OS-Herstellerlizenz | ⚠️ BSD / SSPL / Apache | ⚠️ Public Domain / PostgreSQL |  Unspezifiziert |
-| 10 | **INV-SLA-10: 48h Antwort / 5 Tage Triage SLA** |  Kodifiziertes formales SLA | ❌ Upstream OS-Hersteller | ⚠️ Nur kommerzieller Support | ⚠️ Community-Foren | ❌ Kein Wartungs-SLA |
+| # | Invariante & Bewertungsdimension | lock-master |
+|---|:---|:---:|
+| 1 | **INV-LOCAL-01: Zero-Egress & 100% Local-First** |  Null Netzwerkaufrufe |
+| 2 | **INV-SEC-02: Unprivilegiertes `RunAsInvoker`** |  Benutzermodus (kein Root) |
+| 3 | **INV-FAIL-03: Fail-Closed Default-Semantik** |  Verweigerung bei Fehlern/Zweifel |
+| 4 | **INV-SCOPE-04: Hierarchisches & Scoped Locking** |  Projekt- & Komponenten-Scopes |
+| 5 | **INV-TEAM-05: Cloud-Sync & Multi-Host-Toleranz** |  Host-spezifische Team-Locks |
+| 6 | **INV-TTL-06: Deterministische TTL & Dry-Run** |  Explizite TTL & Dry-Run-Pruning |
+| 7 | **INV-PERM-07: Deklarative Zugriffsberechtigungen** |  `LOCK.permissions.json` Engine |
+| 8 | **INV-AUDIT-08: Menschenlesbar & Atomarer Cache** |  Klartext & `LOCK-CACHE.md` |
+| 9 | **INV-LIC-09: 100% Permissiv & Zero-Copyleft** |  MIT-Lizenz (0% Copyleft) |
+| 10 | **INV-SLA-10: 48h Antwort / 5 Tage Triage SLA** |  Veröffentlichte Ziele |
 
 ---
 
@@ -267,7 +251,7 @@ Die folgende Matrix vergleicht `lock-master` mit traditionellen Dateisperren, ve
 | **INV-PERM-07** | **Deklarative Berechtigungs-Engine** | Wertet Aktionen gegen `LOCK.permissions.json` mit strikter Priorität (`deny` > `ask` > `allow` > Default) und Regex-Pfadprüfung aus. |
 | **INV-AUDIT-08** | **Read-Only-Inspektion & Atomarer Cache** | `lock_scan.py` liest rein passiv; Cache-Exporte (`LOCK-CACHE.md`) werden atomar geschrieben, ohne aktive Sperren zu beeinflussen. |
 | **INV-LIC-09** | **100% Permissiver Abhängigkeits-Stack** | Null externe Laufzeit-Abhängigkeiten (reine Python-Standardbibliothek); Entwicklungs- und Test-Tools sind streng nach MIT/PSFL/BSD-3-Clause auditiert. |
-| **INV-SLA-10** | **Duales Sicherheits-Response-SLA** | Verlässliche Reaktionszeit von 48 Stunden und 5 Werktagen Triage über kanonische Sicherheitskontakte (`security@open-bricks.org`, `security@ellmos.ai`). |
+| **INV-SLA-10** | **Duales Sicherheits-Response-SLA** | Angestrebte Reaktionszeit von 48 Stunden und 5 Werktagen Triage über kanonische Sicherheitskontakte (`kontakt@lukas-geiger-ai.de`). |
 
 ---
 
@@ -643,8 +627,8 @@ Unsere Continuous-Integration-Matrix garantiert:
 
 ## <a id="sec-15"></a><a id="sicherheitsrichtlinie"></a>15. Sicherheitsrichtlinie & Schwachstellen-SLAs
 
-Sicherheitsrelevante Meldungen werden nach strikten Zero-Egress- und Local-First-Prinzipien behandelt. Siehe [SECURITY.md](SECURITY.md) für Meldeverfahren, PGP-Schlüssel und unsere verbindlichen SLAs:
-- **Erste Rückmeldung**: Innerhalb von **48 Stunden** (`security@open-bricks.org`, `security@ellmos.ai`).
+Sicherheitsrelevante Meldungen werden nach strikten Zero-Egress- und Local-First-Prinzipien behandelt. Siehe [SECURITY.md](SECURITY.md) für Meldeverfahren, PGP-Schlüssel und unsere angestrebten SLAs:
+- **Erste Rückmeldung**: Innerhalb von **48 Stunden** (`kontakt@lukas-geiger-ai.de`).
 - **Triage & Einstufung**: Innerhalb von **5 Werktagen**.
 - **Behebungsziel**: Patches bereitgestellt innerhalb von maximal **30 Kalendertagen**.
 
