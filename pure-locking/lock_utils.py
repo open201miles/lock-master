@@ -2152,8 +2152,6 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
             if clone_set_id is not None:
                 if str(pointer.get("repo_id") or "").strip().lower() != clone_set_id:
                     return [], "index-unresolved"
-                valid_twins.append(directory)
-                continue
             if locator.strict_overlays:
                 overlays = locator.resolve_overlays(pointer)
                 if overlays is None:
@@ -2164,6 +2162,9 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
                 if overlay_names is None:
                     return [], "index-unresolved"
                 is_overlay = lookup_ancestor.name in overlay_names
+            if clone_set_id is not None:
+                valid_twins.append(directory)
+                continue
             if declared.is_absolute():
                 if _path_key(declared) != _path_key(lookup_ancestor) and not is_overlay:
                     return [], "index-unresolved"
