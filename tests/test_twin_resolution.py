@@ -1430,3 +1430,118 @@ def test_source_clones_stay_fail_closed_when_the_mirror_pointer_is_unreadable(tm
 
     assert lock_utils.twin_dirs_for_path(main_clone, cfg) == ([], "pointer-unreadable")
     assert lock_utils.twin_dirs_for_path(source, cfg) == ([], "pointer-unreadable")
+
+
+def _sha_clone_overlay_fixture(tmp_path, monkeypatch, overlays, *, with_slot_manifest=True,
+                               overlay_in_manifest=False):
+    monkeypatch.setattr(lock_utils.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(lock_utils.platform, "node", lambda: "HOST-LAPTOP")
+    monkeypatch.setenv("COMPUTERNAME", "HOST-LAPTOP")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    main_clone = tmp_path / "services" / "demo-repo"
+    main_clone.mkdir(parents=True)
+    mirror = tmp_path / "onedrive" / "demo-repo"
+    mirror.mkdir(parents=True)
+    pointer = json.loads(_pointer("demo-repo", main_clone, macos_clone=main_clone))
+    if overlays is not None:
+        pointer["overlays"] = overlays
+    (mirror / lock_utils.REPO_POINTER_NAME).write_text(json.dumps(pointer), encoding="utf-8")
+    (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
+
+    set_root = tmp_path / "sources" / "ellmos-ai" / "demo-repo"
+    source = set_root / ("ab" * 20)
+    source.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(source), "init", "-q"], check=True, capture_output=True)
+
+    repos_entries = []
+    if overlay_in_manifest:
+        overlay_clone = _git_clone_fixture(tmp_path / "services" / "overlay-repo", _OVERLAY_OK["repo"])
+        repos_entries.append({
+            "name": overlay_clone.name,
+            "origin": _OVERLAY_OK["repo"],
+            "path": str(overlay_clone),
+        })
+
+    manifest = tmp_path / "onedrive" / ".SYNC" / "active" / "repos.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps({
+        "schema": "repos-manifest-v1",
+        "slot": "active",
+        "host": "HOST-LAPTOP",
+        "repos": repos_entries,
+    }), encoding="utf-8")
+
+    index_path = tmp_path / "TWIN-INDEX.json"
+    cfg = {
+        "clone_roots": [str(tmp_path / "services"), str(set_root)],
+        "index_path": str(index_path),
+    }
+    if with_slot_manifest:
+        cfg["slot_manifests"] = [str(manifest)]
+        cfg["slot_manifest_repo_ids"] = ["fixture/unrelated-base-selection"]
+    index_path.write_text(json.dumps(lock_utils.build_twin_index([main_clone, mirror], cfg)), encoding="utf-8")
+    return main_clone, source, mirror, cfg
+
+
+@pytest.mark.parametrize("overlays", [
+    "overlay-repo",
+    [{"repo_id": "fixture/overlay-repo", "rule": "source-minus-base"}],
+    [_OVERLAY_OK],
+    [{**_OVERLAY_OK, "branch": " "}],
+    [{**_OVERLAY_OK, "rule": "overwrite"}],
+])
+def test_sha_source_clone_strict_overlays_fails_closed_on_invalid_or_unverified_overlay(
+    tmp_path, monkeypatch, overlays
+):
+    """F3 regression: when strict_overlays is enabled (slot_manifests configured),
+    a SHA-pinned source clone must not bypass resolve_overlays() via the clone_set_id
+    shortcut. Broken or unverified overlay declarations fail closed like the main clone."""
+    main_clone, source, _mirror, cfg = _sha_clone_overlay_fixture(
+        tmp_path, monkeypatch, overlays, with_slot_manifest=True, overlay_in_manifest=False,
+    )
+    assert lock_utils.twin_dirs_for_path(main_clone, cfg) == ([], "index-unresolved")
+    assert lock_utils.twin_dirs_for_path(source, cfg) == ([], "index-unresolved")
+
+
+def test_sha_source_clone_strict_overlays_keeps_valid_and_no_overlay_clones_ok(tmp_path, monkeypatch):
+    """Normal SHA source clones without overlays and with verified strict overlays
+    continue resolving to their repository mirror."""
+    sub_none = tmp_path / "no_overlay"
+    sub_none.mkdir()
+    main_none, source_none, mirror_none, cfg_none = _sha_clone_overlay_fixture(
+        sub_none, monkeypatch, None, with_slot_manifest=True, overlay_in_manifest=False,
+    )
+    assert lock_utils.twin_dirs_for_path(main_none, cfg_none) == ([mirror_none], "ok")
+    assert lock_utils.twin_dirs_for_path(source_none, cfg_none) == ([mirror_none], "ok")
+
+    sub_valid = tmp_path / "valid_overlay"
+    sub_valid.mkdir()
+    main_valid, source_valid, mirror_valid, cfg_valid = _sha_clone_overlay_fixture(
+        sub_valid, monkeypatch, [_OVERLAY_OK], with_slot_manifest=True, overlay_in_manifest=True,
+    )
+    assert lock_utils.twin_dirs_for_path(main_valid, cfg_valid) == ([mirror_valid], "ok")
+    assert lock_utils.twin_dirs_for_path(source_valid, cfg_valid) == ([mirror_valid], "ok")
+
+
+def test_sha_source_clone_legacy_mode_fails_closed_on_malformed_overlay(tmp_path, monkeypatch):
+    """Without slot_manifests (legacy mode), a SHA source clone must still reject
+    malformed overlays[] declarations consistently with the main clone."""
+    main_clone, source, _mirror, cfg = _sha_clone_overlay_fixture(
+        tmp_path, monkeypatch,
+        [{"repo_id": "ellmos-ai/overlay-repo", "rule": "unknown-rule"}],
+        with_slot_manifest=False, overlay_in_manifest=False,
+    )
+    assert lock_utils.twin_dirs_for_path(main_clone, cfg) == ([], "index-unresolved")
+    assert lock_utils.twin_dirs_for_path(source, cfg) == ([], "index-unresolved")
+
+
+def test_sha_source_clone_strict_overlays_non_windows_fails_closed_on_overlay(tmp_path, monkeypatch):
+    """Adversarial probe: with slot_manifests configured on a non-Windows host,
+    strict_overlays stays True and resolve_overlays() returns None; a SHA source
+    clone must fail closed instead of bypassing overlay verification."""
+    main_clone, source, _mirror, cfg = _sha_clone_overlay_fixture(
+        tmp_path, monkeypatch, [_OVERLAY_OK], with_slot_manifest=True, overlay_in_manifest=True,
+    )
+    monkeypatch.setattr(lock_utils.platform, "system", lambda: "Linux")
+    assert lock_utils.twin_dirs_for_path(source, cfg) == ([], "index-unresolved")
