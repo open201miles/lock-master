@@ -1537,11 +1537,17 @@ def test_sha_source_clone_legacy_mode_fails_closed_on_malformed_overlay(tmp_path
 
 
 def test_sha_source_clone_strict_overlays_non_windows_fails_closed_on_overlay(tmp_path, monkeypatch):
-    """Adversarial probe: with slot_manifests configured on a non-Windows host,
-    strict_overlays stays True and resolve_overlays() returns None; a SHA source
-    clone must fail closed instead of bypassing overlay verification."""
+    """Adversarial probe: with slot_manifests configured on a non-Windows host
+    without readable matching inventory entries, strict_overlays stays True and
+    resolve_overlays() returns None; a SHA source clone must fail closed instead
+    of bypassing overlay verification or falling back to legacy name matching."""
     main_clone, source, _mirror, cfg = _sha_clone_overlay_fixture(
         tmp_path, monkeypatch, [_OVERLAY_OK], with_slot_manifest=True, overlay_in_manifest=True,
     )
     monkeypatch.setattr(lock_utils.platform, "system", lambda: "Linux")
-    assert lock_utils.twin_dirs_for_path(source, cfg) == ([], "index-unresolved")
+    unreadable_cfg = {**cfg, "slot_manifests": [str(tmp_path / "missing" / "repos.json")]}
+    locator = lock_utils._PointerCloneResolver(unreadable_cfg)
+    assert locator.enabled is False
+    assert locator.strict_overlays is True
+    assert lock_utils.twin_dirs_for_path(main_clone, unreadable_cfg) == ([], "index-unresolved")
+    assert lock_utils.twin_dirs_for_path(source, unreadable_cfg) == ([], "index-unresolved")

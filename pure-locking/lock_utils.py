@@ -1891,7 +1891,7 @@ class _PointerCloneResolver:
         origins = _overlay_remotes(pointer)
         if not origins:
             return origins
-        if not self.enabled or self.entries is None:
+        if self.entries is None:
             return None
         paths = []
         try:
