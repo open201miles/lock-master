@@ -64,6 +64,12 @@ _GROUP_RE = re.compile(
     r"(?=[\s<>]|$))"
 )
 _MAX_NESTING = 4
+# ``printf -v name text`` stores its text; quoting or an expansion can hide the option.
+_PRINTF_STORES_RE = re.compile(
+    r"""\s*printf\s+(?:''|"")*(?!--\s)(?:['"]?-|"?\$|[\\{*?\[])"""
+)
+# ``$_`` repeats the last printed word, ``$BASH...`` can repeat the whole command.
+_REPEATS_TEXT_RE = re.compile(r"\$(?:_|BASH)|\b(?:eval|trap)\b")
 
 
 def _split_command(command: str) -> list[str]:
@@ -81,8 +87,8 @@ def _without_text(command: str) -> str:
 
     Comments go as long as the quoting is known for certain, i.e. up to the first
     ``$(``, ``${``, ``$[``, ``$'``, backtick or here-document. Printed text goes
-    only if nothing can turn it into a target: no expansion anywhere in the
-    command, no pipe behind it, no redirection of its own.
+    only if nothing can turn it into a target: no pipe behind it, no redirection of
+    its own, no expansion that could repeat it (``$_``, ``printf -v``, ``eval``).
     """
     parts: list[list[str]] = [[]]  # simple commands and the separators between them
     redirected: set[int] = set()  # parts with an unquoted < or >
@@ -137,15 +143,18 @@ def _without_text(command: str) -> str:
         return command
     grouped = grouped or any(_GROUP_RE.match(text) for text in texts)
     collected = "|" in texts or bool(redirected)  # the output goes somewhere
+    bare = re.sub(r"[\"'\\]", "", "\n".join(texts))
+    expands = "$" in bare
     if (
         known
-        and not any("$" in text for text in texts)
-        and not (collected and (grouped or "exec" in re.sub(r"[\"'\\]", "", command)))
+        and not (expands and _REPEATS_TEXT_RE.search(bare))
+        and not (collected and (grouped or "exec" in bare))
     ):
         for index, text in enumerate(texts):
             if (
                 _PRINT_RE.match(text)
                 and index not in redirected
+                and not (expands and _PRINTF_STORES_RE.match(text))
                 and texts[index + 1 : index + 2] != ["|"]
             ):
                 texts[index] = "echo"
