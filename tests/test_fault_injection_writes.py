@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import team_lock  # noqa: F401  # first: it puts team-lock/ on the import path
 import _lock_master_team as team_impl
 import lock_create
 import lock_scan

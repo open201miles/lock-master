@@ -4,10 +4,9 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import contested
-
-import lock_create
+import lock_create  # first: it puts pure-locking/ on the import path
 import lock_utils
+import contested
 
 
 def _write_team_lock(project: Path, host: str, scope: str | None = None,

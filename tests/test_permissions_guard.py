@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -240,7 +241,7 @@ def layout(tmp_path: Path) -> tuple[Path, Path]:
     """A free working directory next to a folder that denies every Bash command."""
     work = tmp_path / "work"
     protected = tmp_path / "protected dir"
-    (work / "sub").mkdir(parents=True)
+    (work / "sub" / "one").mkdir(parents=True)
     (protected / "deep").mkdir(parents=True)
     _write_perm(protected, DENY_WRITES)
     return work, protected
@@ -263,6 +264,20 @@ def _decide(guard, command: str, cwd: Path) -> str:
         "rm ../protected\\ dir/a.txt",
         'cd sub && rm "../../protected dir/a.txt"',
         'cd sub; cd ..; rm "../protected dir/a.txt"',
+        'cd -P "../protected dir" && rm deep/a.txt',
+        'cd -L -- "../protected dir" && rm deep/a.txt',
+        'cd "../protected dir"/deep && rm a.txt',
+        "cd ../protected\\ dir&&rm deep/a.txt",
+        'cd sub/deeper; rm "../../../protected dir/a.txt"',
+        'cd -P sub && rm "../../protected dir/a.txt"',
+        'cd sub&& rm "../../protected dir/a.txt"',
+        'pushd sub && rm "../../protected dir/a.txt"',
+        'git -c core.pager=cat -C sub rm "../../protected dir/a.txt"',
+        'git --no-pager -C sub rm "../../protected dir/a.txt"',
+        'git -P --git-dir x/.git -C sub rm "../../protected dir/a.txt"',
+        'git -C sub -c user.name="a b" -C one rm "../../../protected dir/a.txt"',
+        'git \\\n -C sub rm "../../protected dir/a.txt"',
+        'cd \\\n sub && rm "../../protected dir/a.txt"',
         'echo x > "{abs}/a.txt"',
         'echo x >"{abs}/a.txt"',
         'true;rm "{abs}/a.txt"',
@@ -328,6 +343,23 @@ def test_bash_target_in_a_denied_folder_is_blocked(guard, layout, command: str) 
         'echo "../protected dir"; rm -rf $\\\n_',
         'echo "../protected dir"; decl"are" -n n=BASH_COMMAND; rm -rf ${n#echo }',
         'echo "../protected dir"; declare -n n=_; rm -rf $n',
+        'echo "../protected dir"; declare -n n; n=_; rm -rf $n',
+        'echo "../protected dir"; declare -gn n; n=BASH_COMMAND; rm -rf ${n#echo }',
+        'o=-n; echo "../protected dir"; declare $o n; n=_; rm -rf $n',
+        'echo "../protected dir"; PS4=\'$(rm -rf $_)\'; set -x; true',
+        'd=declare; echo "../protected dir"; $d -n n; n=_; rm -rf $n',
+        'declare d=declare; echo "../protected dir"; $d -n n; n=_; rm -rf $n',
+        'echo "../protected dir"; builtin declare -n n; n=_; rm -rf $n',
+        'echo "../protected dir"; declare \\\n-n n; n=_; rm -rf $n',
+        'echo "../protected dir"; declare -\\\nn n; n=_; rm -rf $n',
+        'echo "../protected dir"; decl\\\nare -n n; n=_; rm -rf $n',
+        'echo "../protected dir"; x=1; ev\\\nal "rm -rf \\$_"',
+        'echo "../protected dir" "$\\\n(rm -rf "../protected dir")"',
+        'th\\\nen echo "../protected dir" | xargs rm',
+        'echo "../protected dir"; PS4=\'$_\'; set -x; true',
+        'echo \'a\'"$_" "../protected dir"',
+        'echo "it\'s"; echo "../protected dir"; rm -rf $_ "it\'s"',
+        'echo "it\'s" "../protected dir" "$_ isn\'t"',
         'echo "../protected dir"; trap \'rm -rf $x\' EXIT',
         'echo "${x#a # b}" ; rm "../protected dir/a.txt"',
         'cat <<X\na # b\nX\nrm "../protected dir/a.txt"',
@@ -337,6 +369,47 @@ def test_bash_target_in_a_denied_folder_is_blocked(guard, layout, command: str) 
 )
 def test_comments_and_printed_text_hide_no_target(guard, layout, command: str) -> None:
     assert _decide(guard, command, layout[0]) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'cd "O\'Brien" && rm -rf deep',
+        "cd O\\'Brien && rm -rf deep",
+        "cd 'O'\\''Brien' && rm -rf deep",
+        'cd "O\'Br"ien && rm -rf deep',
+        'cd "O\'Br\\\nien" && rm -rf deep',
+        'git -C "O\'Brien" rm -r deep',
+        'git -C O\\\'Brien rm -r deep',
+    ],
+)
+def test_quotes_inside_a_folder_name_belong_to_it(guard, layout, command: str) -> None:
+    folder = layout[0] / "O'Brien" / "deep"
+    folder.mkdir(parents=True)
+    _write_perm(folder, DENY_WRITES)
+    assert _decide(guard, command, layout[0]) == "deny"
+
+
+@pytest.mark.parametrize(
+    ("word", "name"),
+    [
+        ('"C:\\a b\\"', "C:\\a b\\"),
+        ('"a b"/c', "a b/c"),
+        ("a\\ b", "a b"),
+        ("'a\"b'", 'a"b'),
+        ('"a\\"b"', 'a"b'),
+    ],
+)
+def test_folder_name_without_its_quotes(guard, word: str, name: str) -> None:
+    assert guard._entered_directories(f"cd {word}") == [name]
+
+
+def test_long_printed_text_is_checked_quickly(guard) -> None:
+    """Under a second here; copying the text for every character took half a minute."""
+    command = f'echo "{"x" * 1024 * 1024}"; true'
+    start = time.perf_counter()
+    assert guard._without_text(command) == "echo; true"
+    assert time.perf_counter() - start < 10
 
 
 @pytest.mark.parametrize("command", ["rm -- -locked/a.txt", "rm -rf ./-locked", "rm -rf -- -locked"])
@@ -378,8 +451,15 @@ def test_other_shells_keep_every_word(guard, layout) -> None:
         'printf %s "$HOME"; printf %s "BASH_COMMAND"; echo "../protected dir"',
         'echo "$HOME" "eval and trap" "../protected dir"',
         'declare -i n=1; echo "$n" "../protected dir"',
+        'declare -i n=1; echo "$n" "../protected dir"; grep _ a.txt',
+        'declare x=1; y=_; echo "$x$y" "../protected dir"',
+        'echo \'$BASH_COMMAND\' "../protected dir"',
+        'printf %s \'run $_ again\'; echo "../protected dir"',
+        'git -c a.b=c status; echo "../protected dir"',
         'echo "../protected dir" "${HOME}" # ../protected dir',
         'echo "$HOME" "../protected dir"',
+        'echo "$HOME" \\\n "../protected dir"',
+        'declare \\\n -i n=1; echo "$n" "../protected dir"',
         'echo "../protected dir" && rm a.txt',
         'rm a.txt; echo "../protected dir"',
         'true # "../protected dir"',
