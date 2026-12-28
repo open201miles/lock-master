@@ -70,7 +70,12 @@ _PRINTF_STORES_RE = re.compile(
 )
 # ``$_`` repeats the last printed word, some ``$BASH_...`` repeat a whole command.
 _REPEATS_TEXT_RE = re.compile(
-    r"\$\{?_|BASH_(?:COMMAND|ARGV|EXECUTION_STRING)|\b(?:eval|trap)\b"
+    r"\$\{?(?:_|BASH_(?:COMMAND|ARGV|EXECUTION_STRING))(?!\w)"
+)
+# These run text a second time or give such a variable another name.
+_RUNS_TEXT_RE = re.compile(
+    r"\b(?:eval|trap)\b"
+    r"|\b(?:declare|typeset|local)\b[\s\S]*(?:\b_|BASH_(?:COMMAND|ARGV|EXECUTION_STRING))(?!\w)"
 )
 _PLAIN_VARIABLE_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
@@ -155,9 +160,13 @@ def _without_text(command: str) -> str:
     collected = "|" in texts or bool(redirected)  # the output goes somewhere
     bare = re.sub(r"[\"'\\]", "", "\n".join(texts))
     expands = "$" in bare
+    # Quotes end a name, so they stay here: ``$_"x"`` is ``$_`` and not ``$_x``.
+    unfolded = "\n".join(texts).replace("\\\n", "")
+    run = re.sub(r"[\"'\\]", "", "\n".join(t for t in texts if not _PRINT_RE.match(t)))
     if (
         known
-        and not (expands and _REPEATS_TEXT_RE.search(bare))
+        and not _REPEATS_TEXT_RE.search(unfolded)
+        and not (expands and _RUNS_TEXT_RE.search(run))
         and not (collected and (grouped or "exec" in bare))
     ):
         for index, text in enumerate(texts):
