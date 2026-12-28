@@ -39,6 +39,15 @@ def _git(*args, cwd: Path):
     return result.stdout
 
 
+@pytest.fixture(autouse=True)
+def _no_host_git_config(tmp_path_factory, monkeypatch):
+    """Hooks that the host sets up for all repositories must not show up in the results."""
+    empty = tmp_path_factory.mktemp("gitconfig") / "config"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
 @pytest.fixture
 def git_repo(tmp_path):
     """A minimal, real git repository (not a worktree)."""

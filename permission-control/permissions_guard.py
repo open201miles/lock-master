@@ -41,7 +41,16 @@ if str(_THIS_DIR) not in sys.path:
 import permissions as perm_mod  # noqa: E402
 
 DECISION_SEVERITY = {"allow": 0, "ask": 1, "deny": 2}
-_CD_OR_GIT_C_RE = re.compile(r"(?:\bcd\s+|\bgit\s+-C\s+)(?:\"([^\"]+)\"|'([^']+)'|(\S+))")
+# One shell word; quotes may enclose parts of it, operators end it.
+_WORD = r"""(?:"[^"]*"|'[^']*'|\\[\s\S]|[^\s"';&|<>()\\])+"""
+_GAP = r"(?:[ \t]|\\\n)+"
+_CD_RE = re.compile(rf"\b(?:cd|pushd)\s+(?:-{_WORD}{_GAP})*({_WORD})")
+# ``git`` with its options up to the subcommand; every ``-C`` among them counts.
+_GIT_OPTIONS_RE = re.compile(
+    rf"\bgit(?:\.exe)?((?:{_GAP}(?:-[Cc]{_GAP}{_WORD}"
+    rf"|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source){_GAP}{_WORD}|-{_WORD}))+)"
+)
+_GIT_C_RE = re.compile(rf"(?:-c{_GAP}{_WORD}|-C{_GAP}({_WORD}))")
 
 
 def _normalize_tool_name(tool_name: str) -> str:
@@ -74,10 +83,14 @@ _PRINTF_STORES_RE = re.compile(
 _REPEATS_TEXT_RE = re.compile(
     r"\$\{?(?:_|BASH_(?:COMMAND|ARGV|EXECUTION_STRING))(?!\w)"
 )
-# These run text a second time or give such a variable another name.
-_RUNS_TEXT_RE = re.compile(
-    r"\b(?:eval|trap)\b"
-    r"|\b(?:declare|typeset|local)\b[\s\S]*(?:\b_|BASH_(?:COMMAND|ARGV|EXECUTION_STRING))(?!\w)"
+_RUNS_TEXT_RE = re.compile(r"\b(?:eval|trap)\b")
+# ``declare -n`` can give such a variable another name, also in a later command.
+_DECLARE_RE = re.compile(r"\b(?:declare|typeset|local)\b")
+_REPEATING_NAME_RE = re.compile(r"(?:\b_|BASH_(?:COMMAND|ARGV|EXECUTION_STRING))(?!\w)")
+# A plain ``declare`` without ``-n`` and without anything that could hide it.
+_NO_NAMEREF_RE = re.compile(
+    r"\s*(?:declare|typeset|local)(?!\S)"
+    r"(?![\s\S]*(?:\s[-+][A-Za-z]*n|[$`*?{\[]|\b(?:declare|typeset|local)\b))"
 )
 _PLAIN_VARIABLE_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
@@ -92,6 +105,14 @@ def _split_command(command: str) -> list[str]:
         return re.split(r"[\s;&|<>()\"']+", command)
 
 
+def _renames_repeating_variable(commands: list[str]) -> bool:
+    """Can a ``declare`` make another name repeat text, e.g. ``declare -n x; x=_``?"""
+    declared = [text for text in commands if _DECLARE_RE.search(text)]
+    if not all(_NO_NAMEREF_RE.match(text) for text in declared):
+        declared = commands
+    return any(_REPEATING_NAME_RE.search(text) for text in declared)
+
+
 def _without_text(command: str) -> str:
     """Drop Bash comments and the text that ``echo``/``printf`` only print.
 
@@ -102,6 +123,7 @@ def _without_text(command: str) -> str:
     ``printf -v``, ``eval``).
     """
     parts: list[list[str]] = [[]]  # simple commands and the separators between them
+    literal: list[str] = [""]  # the same without the text in single quotes
     redirected: set[int] = set()  # parts with an unquoted < or >
     quote = ""
     word_start = True
@@ -113,12 +135,14 @@ def _without_text(command: str) -> str:
         following = command[i + 1 : i + 2]
         if char == "\\" and quote != "'":
             parts[-1].append(command[i : i + 2])
+            literal[-1] += command[i : i + 2]
             word_start = False
             i += 2
             continue
         variable = _PLAIN_VARIABLE_RE.match(command, i) if quote != "'" else None
         if variable:  # ${NAME} is $NAME; other ${...} forms can contain commands
             parts[-1].append(variable.group())
+            literal[-1] += variable.group()
             word_start = False
             i = variable.end()
             continue
@@ -143,6 +167,7 @@ def _without_text(command: str) -> str:
             if char == "|" and following == "|":
                 char = "||"
             parts += [[char], []]
+            literal += [char, ""]
             word_start = True
             i += len(char)
             continue
@@ -153,6 +178,8 @@ def _without_text(command: str) -> str:
         elif char in "()":
             grouped = True
         parts[-1].append(char)
+        if quote != "'" or not literal[-1].endswith("'"):
+            literal[-1] += char
         word_start = not quote and char in " \t"
         i += 1
     texts = ["".join(part) for part in parts]
@@ -162,23 +189,29 @@ def _without_text(command: str) -> str:
     collected = "|" in texts or bool(redirected)  # the output goes somewhere
     bare = re.sub(r"[\"'\\]", "", "\n".join(texts))
     expands = "$" in bare
+    printed = {
+        index
+        for index, text in enumerate(texts)
+        if _PRINT_RE.match(text)
+        and index not in redirected
+        and not (expands and _PRINTF_STORES_RE.match(text))
+        and texts[index + 1 : index + 2] != ["|"]
+    }
     # Quotes end a name, so they stay here: ``$_"x"`` is ``$_`` and not ``$_x``.
-    unfolded = "\n".join(texts).replace("\\\n", "")
-    run = re.sub(r"[\"'\\]", "", "\n".join(t for t in texts if not _PRINT_RE.match(t)))
+    # Single quotes keep a variable from being replaced, but only text that is
+    # just printed is certain not to be run later, unlike ``PS4='$(rm $_)'``.
+    unfolded = "\n".join(
+        literal[index] if index in printed else text for index, text in enumerate(texts)
+    ).replace("\\\n", "")
+    run = [re.sub(r"[\"'\\]", "", text) for text in texts if not _PRINT_RE.match(text)]
     if (
         known
         and not _REPEATS_TEXT_RE.search(unfolded)
-        and not (expands and _RUNS_TEXT_RE.search(run))
+        and not (expands and (_RUNS_TEXT_RE.search("\n".join(run)) or _renames_repeating_variable(run)))
         and not (collected and (grouped or "exec" in bare))
     ):
-        for index, text in enumerate(texts):
-            if (
-                _PRINT_RE.match(text)
-                and index not in redirected
-                and not (expands and _PRINTF_STORES_RE.match(text))
-                and texts[index + 1 : index + 2] != ["|"]
-            ):
-                texts[index] = "echo"
+        for index in printed:
+            texts[index] = "echo"
     return "".join(texts)
 
 
@@ -244,13 +277,24 @@ def _nearest_existing(path: Path) -> Path:
     return path
 
 
+def _entered_directories(command: str) -> list[str]:
+    """Folders named by ``cd``, ``pushd`` and ``git -C``, options before them included."""
+    found: list[tuple[int, str]] = [(m.start(), m.group(1)) for m in _CD_RE.finditer(command)]
+    for options in _GIT_OPTIONS_RE.finditer(command):
+        found += [
+            (options.start(1) + m.start(), m.group(1))
+            for m in _GIT_C_RE.finditer(options.group(1))
+            if m.group(1)
+        ]
+    return [re.sub(r"[\"']|\\(?=[\s\"'])", "", word).strip() for _position, word in sorted(found)]
+
+
 def _bash_target_paths(command: str, cwd: Path) -> list[Path]:
     """Resolve path arguments against ``cwd`` and every directory the command enters."""
     bases = [cwd]
-    for match in _CD_OR_GIT_C_RE.finditer(command):
-        candidate = next((g for g in match.groups() if g), "")
+    for candidate in _entered_directories(command):
         if candidate:
-            entered = _to_path(candidate.rstrip(_OPERATOR_CHARS))
+            entered = _to_path(candidate)
             for base in (cwd / entered, bases[-1] / entered):
                 if base not in bases and not _is_bare_server(base):
                     bases.append(base)
