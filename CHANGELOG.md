@@ -11,6 +11,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 - Relative names are now also resolved after `pushd`, `cd` with options (`cd -P -- dir`), and `git` with other options before or between several `-C`, e.g. `git --no-pager -C dir`. So far these commands were only checked against the rules of the working directory.
 - Text that is only printed no longer counts as a target because of `'$BASH_COMMAND'` in single quotes, or because of a lone `_` in a command after `declare`. With `declare -n` a later command still counts.
+- An apostrophe inside a quoted folder name is kept: `cd "O'Brien"`. Lines joined with a backslash are read as one line, as Bash does. Long printed text no longer slows the check down (1 MiB: under a second).
 - Tests: `test_check_dir.py` no longer sees git hooks that the host sets up for all repositories, and `test_contested.py` and `test_fault_injection_writes.py` also run on their own.
 
 ### `permissions_guard`: Bash targets are checked, not only the working directory (T-20261214-688781084)

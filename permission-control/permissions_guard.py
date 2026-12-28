@@ -44,7 +44,7 @@ DECISION_SEVERITY = {"allow": 0, "ask": 1, "deny": 2}
 # One shell word; quotes may enclose parts of it, operators end it.
 _WORD = r"""(?:"[^"]*"|'[^']*'|\\[\s\S]|[^\s"';&|<>()\\])+"""
 _GAP = r"(?:[ \t]|\\\n)+"
-_CD_RE = re.compile(rf"\b(?:cd|pushd)\s+(?:-{_WORD}{_GAP})*({_WORD})")
+_CD_RE = re.compile(rf"\b(?:cd|pushd)(?:\s|\\\n)+(?:-{_WORD}{_GAP})*({_WORD})")
 # ``git`` with its options up to the subcommand; every ``-C`` among them counts.
 _GIT_OPTIONS_RE = re.compile(
     rf"\bgit(?:\.exe)?((?:{_GAP}(?:-[Cc]{_GAP}{_WORD}"
@@ -123,7 +123,7 @@ def _without_text(command: str) -> str:
     ``printf -v``, ``eval``).
     """
     parts: list[list[str]] = [[]]  # simple commands and the separators between them
-    literal: list[str] = [""]  # the same without the text in single quotes
+    literal: list[list[str]] = [[]]  # the same without the text in single quotes
     redirected: set[int] = set()  # parts with an unquoted < or >
     quote = ""
     word_start = True
@@ -132,17 +132,24 @@ def _without_text(command: str) -> str:
     i = 0
     while i < len(command):
         char = command[i]
-        following = command[i + 1 : i + 2]
+        after = i + 1
+        if quote != "'":
+            if command.startswith("\\\n", i):  # Bash joins such lines before anything else
+                i += 2
+                continue
+            while char not in "\\'" and command.startswith("\\\n", after):
+                after += 2
+        following = command[after : after + 1]
         if char == "\\" and quote != "'":
             parts[-1].append(command[i : i + 2])
-            literal[-1] += command[i : i + 2]
+            literal[-1].append(command[i : i + 2])
             word_start = False
             i += 2
             continue
         variable = _PLAIN_VARIABLE_RE.match(command, i) if quote != "'" else None
         if variable:  # ${NAME} is $NAME; other ${...} forms can contain commands
             parts[-1].append(variable.group())
-            literal[-1] += variable.group()
+            literal[-1].append(variable.group())
             word_start = False
             i = variable.end()
             continue
@@ -161,15 +168,16 @@ def _without_text(command: str) -> str:
             end = command.find("\n", i)
             i = len(command) if end < 0 else end
             continue
-        elif char == "&" and (following == ">" or command[i - 1 : i] in ("<", ">")):
+        elif char == "&" and (following == ">" or parts[-1][-1:] in (["<"], [">"])):
             redirected.add(len(parts) - 1)  # &>file, 2>&1
         elif char in ";&|\n":
             if char == "|" and following == "|":
                 char = "||"
+                after += 1
             parts += [[char], []]
-            literal += [char, ""]
+            literal += [[char], []]
             word_start = True
-            i += len(char)
+            i = after
             continue
         elif char in "'\"":
             quote = char
@@ -178,10 +186,10 @@ def _without_text(command: str) -> str:
         elif char in "()":
             grouped = True
         parts[-1].append(char)
-        if quote != "'" or not literal[-1].endswith("'"):
-            literal[-1] += char
+        if quote != "'" or literal[-1][-1:] != ["'"]:
+            literal[-1].append(char)
         word_start = not quote and char in " \t"
-        i += 1
+        i = after
     texts = ["".join(part) for part in parts]
     if known and quote:
         return command
@@ -201,7 +209,7 @@ def _without_text(command: str) -> str:
     # Single quotes keep a variable from being replaced, but only text that is
     # just printed is certain not to be run later, unlike ``PS4='$(rm $_)'``.
     unfolded = "\n".join(
-        literal[index] if index in printed else text for index, text in enumerate(texts)
+        "".join(literal[index]) if index in printed else text for index, text in enumerate(texts)
     ).replace("\\\n", "")
     run = [re.sub(r"[\"'\\]", "", text) for text in texts if not _PRINT_RE.match(text)]
     if (
@@ -277,6 +285,28 @@ def _nearest_existing(path: Path) -> Path:
     return path
 
 
+def _unquoted(word: str) -> str:
+    """Remove the quotes around (parts of) a folder name, but not those inside it: "O'Brien"."""
+    result: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(word):
+        char = word[i]
+        if quote != "'" and word.startswith("\\\n", i):  # joined lines
+            i += 1
+        elif char == "\\" and quote != "'" and i + 2 < len(word) and word[i + 1] in (quote or " \t\"'"):
+            i += 1  # an escaped quote or space belongs to the name; other backslashes stay
+            result.append(word[i])
+        elif char == quote:
+            quote = ""
+        elif not quote and char in "\"'" and word.find(char, i + 1) >= 0:
+            quote = char
+        else:
+            result.append(char)
+        i += 1
+    return "".join(result)
+
+
 def _entered_directories(command: str) -> list[str]:
     """Folders named by ``cd``, ``pushd`` and ``git -C``, options before them included."""
     found: list[tuple[int, str]] = [(m.start(), m.group(1)) for m in _CD_RE.finditer(command)]
@@ -286,7 +316,7 @@ def _entered_directories(command: str) -> list[str]:
             for m in _GIT_C_RE.finditer(options.group(1))
             if m.group(1)
         ]
-    return [re.sub(r"[\"']|\\(?=[\s\"'])", "", word).strip() for _position, word in sorted(found)]
+    return [_unquoted(word).strip() for _position, word in sorted(found)]
 
 
 def _bash_target_paths(command: str, cwd: Path) -> list[Path]:
