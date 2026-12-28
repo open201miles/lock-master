@@ -12,7 +12,7 @@ folders, scripts, programs called by the command) stays unseen.
 
 Precedence across ancestors: ``deny > ask > allow`` (a child directory can never
 weaken an ancestor ``deny``). Malformed or unreadable permission files fail closed
-to ``deny`` (exit code 2).
+to ``deny`` (exit code 2), and so do folders whose rules cannot be checked.
 
 Exit codes:
   - ``0``: allowed (or ``ask`` in interactive hook mode with JSON ``permissionDecision: "ask"``)
@@ -23,6 +23,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -310,6 +311,16 @@ def _extract_action_and_paths(payload: dict[str, Any]) -> tuple[str, list[Path]]
     return action, paths
 
 
+def _may_be_rules_file(path: Path) -> bool:
+    """Whether ``path`` is a rules file; also true if that cannot be checked, so that reading it denies."""
+    try:
+        return path.is_file()
+    except OSError as exc:
+        return exc.errno != errno.ENAMETOOLONG  # such a name cannot exist
+    except ValueError:
+        return False
+
+
 def discover_permission_files(target_path: Path) -> list[Path]:
     """Return all LOCK.permissions.{json,txt} files from ``target_path`` up to filesystem root."""
     try:
@@ -325,7 +336,7 @@ def discover_permission_files(target_path: Path) -> list[Path]:
     for directory in (start, *start.parents):
         for filename in perm_mod.PERMISSIONS_FILENAMES:
             candidate = directory / filename
-            if candidate.is_file() and candidate not in seen:
+            if candidate not in seen and _may_be_rules_file(candidate):
                 seen.add(candidate)
                 found.append(candidate)
                 break
@@ -455,7 +466,17 @@ def main(argv: list[str] | None = None) -> int:
                 "checked_files": [],
             }
         else:
-            result = evaluate_pretooluse_payload(payload, default_agent=args.agent)
+            try:
+                result = evaluate_pretooluse_payload(payload, default_agent=args.agent)
+            except Exception as exc:  # any other exit code than 2 would let the command run
+                result = {
+                    "decision": "deny",
+                    "agent": args.agent,
+                    "action": "<unchecked>",
+                    "matched_file": None,
+                    "reason": f"fail_closed_guard_error: {type(exc).__name__}: {exc}",
+                    "checked_files": [],
+                }
 
     decision = result["decision"]
     if args.as_json:

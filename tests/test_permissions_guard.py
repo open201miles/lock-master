@@ -414,6 +414,44 @@ def test_unreadable_rules_at_the_target_fail_closed(guard, tmp_path: Path) -> No
     assert _decide(guard, "rm ../data/a", work) == "deny"
 
 
+def test_target_in_a_folder_without_permission_is_denied(guard, layout, monkeypatch) -> None:
+    cwd = layout[0]
+    is_file = Path.is_file
+
+    def denied(path: Path, **options) -> bool:
+        if "locked" in path.parts:
+            raise PermissionError(13, "Permission denied", str(path))
+        return is_file(path, **options)
+
+    monkeypatch.setattr(Path, "is_file", denied)
+    assert _decide(guard, "cat ../locked/x", cwd) == "deny"
+    assert _decide(guard, "cat free.txt", cwd) == "allow"
+
+
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0, reason="needs POSIX permissions")
+def test_hook_call_blocks_when_a_folder_cannot_be_read(tmp_path: Path) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    locked.chmod(0)
+    try:
+        payload = {"tool_name": "Bash", "tool_input": {"command": "rm a.txt ../locked/x"}, "cwd": str(work)}
+        assert _run_guard(stdin_payload=payload).returncode == 2
+    finally:
+        locked.chmod(0o700)
+
+
+def test_unexpected_error_in_the_guard_blocks_the_call(guard, monkeypatch, capsys) -> None:
+    def broken(*_args, **_options):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(guard, "_read_stdin_payload", lambda: ({"tool_name": "Bash"}, None))
+    monkeypatch.setattr(guard, "evaluate_pretooluse_payload", broken)
+    assert guard.main([]) == 2
+    assert "RuntimeError" in capsys.readouterr().err
+
+
 def test_relative_file_path_is_resolved_against_cwd(guard, layout) -> None:
     work, protected = layout
     _write_perm(protected, {"default": "allow", "rules": {"deny": ["Write(**)"]}})
