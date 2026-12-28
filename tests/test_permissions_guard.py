@@ -472,10 +472,16 @@ def test_windows_spellings_of_the_target(guard, layout) -> None:
 @pytest.mark.skipif(os.name != "nt", reason="Windows network paths")
 def test_a_word_with_two_slashes_is_not_searched_in_the_network(guard, layout, monkeypatch) -> None:
     asked = []
-    real_resolve = Path.resolve
-    monkeypatch.setattr(Path, "resolve", lambda path, **o: asked.append(str(path)) or real_resolve(path, **o))
-    assert _decide(guard, "sed -n '//p' a.txt", layout[0]) == "allow"
-    assert not [path for path in asked if path.startswith("\\\\")]
+
+    def spy(owner, name):
+        real = getattr(owner, name)
+        monkeypatch.setattr(owner, name, lambda path, *a, **o: asked.append(str(path)) or real(path, *a, **o))
+
+    for owner, name in ((os, "stat"), (os, "lstat"), (os.path, "lexists"), (os.path, "realpath"), (Path, "resolve")):
+        spy(owner, name)
+    for command in ("sed -n '//p' a.txt", "grep // a.txt", "cd //p", "cat //p/"):
+        assert _decide(guard, command, layout[0]) == "allow", command
+    assert asked and not [path for path in asked if path.startswith(("\\\\", "//"))]
 
 
 def test_odd_words_do_not_break_the_guard(guard, layout) -> None:

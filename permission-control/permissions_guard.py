@@ -226,13 +226,18 @@ def _to_path(raw: str) -> Path:
         return Path(text)
 
 
+def _is_bare_server(path: Path) -> bool:
+    """A word such as ``//p``: no file can be there, and Windows would search the network for it."""
+    return os.name == "nt" and _SERVER_WITHOUT_SHARE.fullmatch(str(path)) is not None
+
+
 def _nearest_existing(path: Path) -> Path:
     """Shorten ``path`` to its deepest existing part; a missing folder holds no rules.
 
     Keeps long commands (here-documents) fast: a hook that runs into its time
     limit no longer blocks. ``..`` is left to ``Path.resolve``.
     """
-    if ".." in path.parts:
+    if ".." in path.parts or _is_bare_server(path):
         return path
     while not os.path.lexists(path) and path.parent != path:
         path = path.parent
@@ -247,7 +252,7 @@ def _bash_target_paths(command: str, cwd: Path) -> list[Path]:
         if candidate:
             entered = _to_path(candidate.rstrip(_OPERATOR_CHARS))
             for base in (cwd / entered, bases[-1] / entered):
-                if base not in bases:
+                if base not in bases and not _is_bare_server(base):
                     bases.append(base)
     targets = dict.fromkeys(bases)
     for argument in sorted(_path_arguments(command)):
@@ -329,8 +334,8 @@ _SERVER_WITHOUT_SHARE = re.compile(r"[\\/]{2}[^\\/]*[\\/]?")
 
 def discover_permission_files(target_path: Path) -> list[Path]:
     """Return all LOCK.permissions.{json,txt} files from ``target_path`` up to filesystem root."""
-    if os.name == "nt" and _SERVER_WITHOUT_SHARE.fullmatch(str(target_path)):
-        return []  # a word such as //p: no file there, and Windows would search the network for it
+    if _is_bare_server(target_path):
+        return []
     try:
         resolved = target_path.expanduser().resolve(strict=False)
     except (OSError, RuntimeError, ValueError):
