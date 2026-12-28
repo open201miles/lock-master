@@ -68,8 +68,11 @@ _MAX_NESTING = 4
 _PRINTF_STORES_RE = re.compile(
     r"""\s*printf\s+(?:''|"")*(?!--\s)(?:['"]?-|"?\$|[\\{*?\[])"""
 )
-# ``$_`` repeats the last printed word, ``$BASH...`` can repeat the whole command.
-_REPEATS_TEXT_RE = re.compile(r"\$(?:_|BASH)|\b(?:eval|trap)\b")
+# ``$_`` repeats the last printed word, some ``$BASH_...`` repeat a whole command.
+_REPEATS_TEXT_RE = re.compile(
+    r"\$\{?_|BASH_(?:COMMAND|ARGV|EXECUTION_STRING)|\b(?:eval|trap)\b"
+)
+_PLAIN_VARIABLE_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 
 def _split_command(command: str) -> list[str]:
@@ -86,9 +89,10 @@ def _without_text(command: str) -> str:
     """Drop Bash comments and the text that ``echo``/``printf`` only print.
 
     Comments go as long as the quoting is known for certain, i.e. up to the first
-    ``$(``, ``${``, ``$[``, ``$'``, backtick or here-document. Printed text goes
-    only if nothing can turn it into a target: no pipe behind it, no redirection of
-    its own, no expansion that could repeat it (``$_``, ``printf -v``, ``eval``).
+    ``$(``, ``$[``, ``$'``, backtick, here-document or ``${`` with more than a name.
+    Printed text goes only if nothing can turn it into a target: no pipe behind it,
+    no redirection of its own, no expansion that could repeat it (``$_``,
+    ``printf -v``, ``eval``).
     """
     parts: list[list[str]] = [[]]  # simple commands and the separators between them
     redirected: set[int] = set()  # parts with an unquoted < or >
@@ -104,6 +108,12 @@ def _without_text(command: str) -> str:
             parts[-1].append(command[i : i + 2])
             word_start = False
             i += 2
+            continue
+        variable = _PLAIN_VARIABLE_RE.match(command, i) if quote != "'" else None
+        if variable:  # ${NAME} is $NAME; other ${...} forms can contain commands
+            parts[-1].append(variable.group())
+            word_start = False
+            i = variable.end()
             continue
         if quote != "'" and (
             char == "`"
