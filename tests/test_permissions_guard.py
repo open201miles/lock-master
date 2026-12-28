@@ -285,11 +285,52 @@ def test_bash_target_in_a_denied_folder_is_blocked(guard, layout, command: str) 
 @pytest.mark.parametrize(
     "command",
     [
+        'echo "../protected dir/a.txt" | xargs rm',
+        'echo x > "../protected dir/a.txt"',
+        'echo "../protected dir/a.txt" > list; xargs rm < list',
+        'printf -v t %s "../protected dir/a.txt"; rm "$t"',
+        'echo a & rm "../protected dir/a.txt"',
+        'echo a || rm "../protected dir/a.txt"',
+        'echo a\nrm "../protected dir/a.txt"',
+        'echo \\; rm "../protected dir/a.txt" ; rm "../protected dir/a.txt"',
+        'true # note\nrm "../protected dir/a.txt"',
+        'rm x#y "../protected dir/a.txt"',
+        'rm "x # y" "../protected dir/a.txt"',
+        "rm 'x' # y\nrm '../protected dir/a.txt'",
+        'rm \\# "../protected dir/a.txt"',
+        'rm "$(echo "a # b")" "../protected dir/a.txt"',
+        "rm $'it\\'s # b' '../protected dir/a.txt'",
+        'echo "$(rm "../protected dir/a.txt")"',
+    ],
+)
+def test_comments_and_printed_text_hide_no_target(guard, layout, command: str) -> None:
+    assert _decide(guard, command, layout[0]) == "deny"
+
+
+def test_other_shells_keep_every_word(guard, layout) -> None:
+    """In cmd and PowerShell ``#`` and quotes follow other rules."""
+    payload = {
+        "tool_name": "run_command",
+        "tool_input": {"command": 'del # "../protected dir/a.txt"'},
+        "cwd": str(layout[0]),
+    }
+    assert guard.evaluate_pretooluse_payload(payload)["decision"] == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "rm -rf build a.txt",
         "cp a.txt sub/b.txt",
         "git commit -m 'remove the protected dir'",
         "curl https://example.org/protected/a.txt",
         "",
+        'printf %s "../protected dir"',
+        'echo "../protected dir" && rm a.txt',
+        'rm a.txt; echo "../protected dir"',
+        'true # "../protected dir"',
+        "# it's about ../protected\\ dir\nrm a.txt",
+        'rm a.txt;# cd "../protected dir"',
     ],
 )
 def test_bash_without_a_denied_target_stays_allowed(guard, layout, command: str) -> None:

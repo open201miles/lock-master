@@ -57,6 +57,7 @@ def _normalize_tool_name(tool_name: str) -> str:
 _OPERATOR_CHARS = ";&|<>()"
 _MSYS_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
 _ATTACHED_OPTION_PATH_RE = re.compile(r"^-[A-Za-z]((?:[/~.]|[A-Za-z]:).*)$")
+_PRINT_RE = re.compile(r"\s*(?:echo|printf)(?=\s|$)")
 _MAX_NESTING = 4
 
 
@@ -70,11 +71,64 @@ def _split_command(command: str) -> list[str]:
         return re.split(r"[\s;&|<>()\"']+", command)
 
 
+def _without_text(command: str) -> str:
+    """Drop Bash comments and the text that ``echo``/``printf`` only print.
+
+    Whatever could still turn that text into a target keeps the command as it
+    is: expansions, here-documents, pipes, redirections, unbalanced quotes.
+    """
+    if "$" in command or "`" in command or "<<" in command:
+        return command
+    parts: list[list[str]] = [[]]  # simple commands and the separators between them
+    quote = ""
+    word_start = True
+    only_printed = True
+    i = 0
+    while i < len(command):
+        char = command[i]
+        if char == "\\" and quote != "'":
+            parts[-1].append(command[i : i + 2])
+            word_start = False
+            i += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char == "#" and word_start:
+            end = command.find("\n", i)
+            i = len(command) if end < 0 else end
+            continue
+        elif char in ";&|\n":
+            if char == "|":
+                if command[i + 1 : i + 2] == "|":
+                    char = "||"
+                else:
+                    only_printed = False
+            parts += [[char], []]
+            word_start = True
+            i += len(char)
+            continue
+        elif char in "'\"":
+            quote = char
+        elif char in "<>()":
+            only_printed = False
+        parts[-1].append(char)
+        word_start = not quote and char in " \t()"
+        i += 1
+    if quote:
+        return command
+    texts = ["".join(part) for part in parts]
+    if only_printed:
+        texts = ["echo" if _PRINT_RE.match(text) else text for text in texts]
+    return "".join(texts)
+
+
 def _path_arguments(command: str, depth: int = 0) -> set[str]:
     """Return every word of ``command`` that could name a path.
 
     Deliberately conservative: a word that is no path only leads to the
-    permission files that apply to the working directory anyway.
+    permission files that apply to the working directory anyway. A text that
+    names an existing folder counts as a target, e.g. a search pattern.
     """
     words: set[str] = set()
     # Bash drops unquoted backslashes, cmd and PowerShell use them as separators.
@@ -82,6 +136,9 @@ def _path_arguments(command: str, depth: int = 0) -> set[str]:
         words.update(_split_command(variant))
 
     found: set[str] = set()
+    if depth == 0:  # nested quotes, "$(rm "a b")", split a path at its spaces
+        for mark in "\"'":
+            found.update(part for part in command.split(mark)[1:-1] if part.strip())
     for word in words:
         word = word.strip("`")
         if not word or not word.strip(_OPERATOR_CHARS):
@@ -161,7 +218,9 @@ def _extract_action_and_paths(payload: dict[str, Any]) -> tuple[str, list[Path]]
             or tool_input.get("cmd")
             or ""
         ).strip()
-        paths.extend(_bash_target_paths(command, cwd))
+        # Other shells have other comment and quoting rules.
+        is_bash = tool_raw.casefold() == "bash"
+        paths.extend(_bash_target_paths(_without_text(command) if is_bash else command, cwd))
         action = f"Bash({command})" if command else "Bash"
     elif norm_tool in {"Write", "Read"}:
         file_path = str(

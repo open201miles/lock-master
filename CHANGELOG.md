@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ### `permissions_guard`: Bash targets are checked, not only the working directory (T-20261214-688781084)
 
 - `rm /other/path` or `cp x ../protected/` was only checked against the `LOCK.permissions.json` files above the working directory. The guard now also reads the path arguments of the command (quoted and escaped names, options such as `--output=/path` and `-C/path`, redirects, `bash -c "..."`, `$(...)`, Git Bash and Windows spellings) and checks the rules at each target. Relative names are resolved against `cwd` and every folder the command enters with `cd` or `git -C`.
+- Bash comments and text that `echo`/`printf` only print are no targets. As soon as such text could become one (pipe, redirect, expansion, here-document), it is checked like any other word. Text that names an existing folder in other commands, such as a search pattern, still counts as a target.
 - A relative `file_path` of the write and read tools is resolved against the `cwd` of the call instead of the folder the hook runs in.
 - Paths the shell only builds at run time stay unseen; the module text says so.
 
