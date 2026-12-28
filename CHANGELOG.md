@@ -12,7 +12,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - `rm /other/path` or `cp x ../protected/` was only checked against the `LOCK.permissions.json` files above the working directory. The guard now also reads the path arguments of the command (quoted and escaped names, options such as `--output=/path` and `-C/path`, redirects, `bash -c "..."`, `$(...)`, Git Bash and Windows spellings) and checks the rules at each target. Relative names are resolved against `cwd` and every folder the command enters with `cd` or `git -C`.
 - Bash comments and text that `echo`/`printf` only print are no targets. As soon as such text could become one (pipe, redirect, expansion, here-document), it is checked like any other word. Text that names an existing folder in other commands, such as a search pattern, still counts as a target.
 - A relative `file_path` of the write and read tools is resolved against the `cwd` of the call instead of the folder the hook runs in.
-- A target in a folder without read permission, or any unexpected error in the guard, now denies the call. An uncaught error would have ended with exit code 1, which lets the command run.
+- A target in a folder without read permission, or any unexpected error in the guard, now denies the call. An uncaught error would have ended with exit code 1, which lets the command run. This also holds on Python 3.14, where `Path.is_file()` no longer reports a missing permission. Commands on such folders are denied even if no rules file exists there.
+- On Windows, a word such as `//p` (a server without a share) is not looked up, because Windows would search the network for it.
 - Paths the shell only builds at run time stay unseen; the module text says so.
 
 ### `--check-dir`: no extra file-system query per file (T-20261128-909000315)

@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -314,15 +315,22 @@ def _extract_action_and_paths(payload: dict[str, Any]) -> tuple[str, list[Path]]
 def _may_be_rules_file(path: Path) -> bool:
     """Whether ``path`` is a rules file; also true if that cannot be checked, so that reading it denies."""
     try:
-        return path.is_file()
+        return stat.S_ISREG(path.stat().st_mode)  # is_file() hides a missing permission since Python 3.14
     except OSError as exc:
-        return exc.errno != errno.ENAMETOOLONG  # such a name cannot exist
+        return exc.errno not in _NO_SUCH_FILE and getattr(exc, "winerror", None) != 21  # drive not ready
     except ValueError:
         return False
 
 
+_NO_SUCH_FILE = {
+    errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP, errno.EINVAL, errno.ENAMETOOLONG}
+_SERVER_WITHOUT_SHARE = re.compile(r"[\\/]{2}[^\\/]*[\\/]?")
+
+
 def discover_permission_files(target_path: Path) -> list[Path]:
     """Return all LOCK.permissions.{json,txt} files from ``target_path`` up to filesystem root."""
+    if os.name == "nt" and _SERVER_WITHOUT_SHARE.fullmatch(str(target_path)):
+        return []  # a word such as //p: no file there, and Windows would search the network for it
     try:
         resolved = target_path.expanduser().resolve(strict=False)
     except (OSError, RuntimeError, ValueError):

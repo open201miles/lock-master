@@ -416,14 +416,14 @@ def test_unreadable_rules_at_the_target_fail_closed(guard, tmp_path: Path) -> No
 
 def test_target_in_a_folder_without_permission_is_denied(guard, layout, monkeypatch) -> None:
     cwd = layout[0]
-    is_file = Path.is_file
+    real_stat = Path.stat
 
-    def denied(path: Path, **options) -> bool:
+    def denied(path: Path, **options) -> os.stat_result:
         if "locked" in path.parts:
             raise PermissionError(13, "Permission denied", str(path))
-        return is_file(path, **options)
+        return real_stat(path, **options)
 
-    monkeypatch.setattr(Path, "is_file", denied)
+    monkeypatch.setattr(Path, "stat", denied)
     assert _decide(guard, "cat ../locked/x", cwd) == "deny"
     assert _decide(guard, "cat free.txt", cwd) == "allow"
 
@@ -467,6 +467,15 @@ def test_windows_spellings_of_the_target(guard, layout) -> None:
     msys = f"/{posix[0].lower()}{posix[2:]}"
     for command in (f"rm {msys}/a.txt", f"del {protected}\\a.txt", f'del "{protected}\\a.txt"'):
         assert _decide(guard, command, work) == "deny", command
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows network paths")
+def test_a_word_with_two_slashes_is_not_searched_in_the_network(guard, layout, monkeypatch) -> None:
+    asked = []
+    real_resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda path, **o: asked.append(str(path)) or real_resolve(path, **o))
+    assert _decide(guard, "sed -n '//p' a.txt", layout[0]) == "allow"
+    assert not [path for path in asked if path.startswith("\\\\")]
 
 
 def test_odd_words_do_not_break_the_guard(guard, layout) -> None:
