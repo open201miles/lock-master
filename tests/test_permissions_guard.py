@@ -301,9 +301,30 @@ def test_bash_target_in_a_denied_folder_is_blocked(guard, layout, command: str) 
         'rm "$(echo "a # b")" "../protected dir/a.txt"',
         "rm $'it\\'s # b' '../protected dir/a.txt'",
         'echo "$(rm "../protected dir/a.txt")"',
+        'echo "../protected dir/a.txt" &> list; xargs rm < list',
+        'echo "../protected dir/a.txt" >&2',
+        'exec > list; echo "../protected dir/a.txt"; xargs rm < list',
+        '{ true; echo "../protected dir/a.txt"; } | xargs rm',
+        '(true; echo "../protected dir/a.txt"; true) | xargs rm',
+        'for i in 1; do true; echo "../protected dir/a.txt"; done | xargs rm',
+        'echo "../protected dir/a.txt" |\nxargs rm',
+        'echo "../protected dir/a.txt" |& xargs rm',
+        'echo "../protected dir"; rm -rf $_',
+        'echo "${x#a # b}" ; rm "../protected dir/a.txt"',
+        'cat <<X\na # b\nX\nrm "../protected dir/a.txt"',
+        "awk '{print $1}' x # y\nrm '../protected dir/a.txt'",
+        'ls @(#a|b) "../protected dir"',
     ],
 )
 def test_comments_and_printed_text_hide_no_target(guard, layout, command: str) -> None:
+    assert _decide(guard, command, layout[0]) == "deny"
+
+
+@pytest.mark.parametrize("command", ["rm -- -locked/a.txt", "rm -rf ./-locked", "rm -rf -- -locked"])
+def test_folder_name_with_a_leading_dash_is_a_target(guard, layout, command: str) -> None:
+    locked = layout[0] / "-locked"
+    locked.mkdir()
+    _write_perm(locked, DENY_WRITES)
     assert _decide(guard, command, layout[0]) == "deny"
 
 
@@ -331,6 +352,10 @@ def test_other_shells_keep_every_word(guard, layout) -> None:
         'true # "../protected dir"',
         "# it's about ../protected\\ dir\nrm a.txt",
         'rm a.txt;# cd "../protected dir"',
+        'rm a.txt # costs $5 in "../protected dir"',
+        'rm a.txt # `x` $(y) "../protected dir"\necho "$HOME"',
+        'printf %s "../protected dir"; rm a.txt > log.txt',
+        'rm a.txt > log.txt 2>&1; echo "../protected dir" && cat b.txt | sort',
     ],
 )
 def test_bash_without_a_denied_target_stays_allowed(guard, layout, command: str) -> None:

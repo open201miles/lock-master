@@ -58,6 +58,11 @@ _OPERATOR_CHARS = ";&|<>()"
 _MSYS_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
 _ATTACHED_OPTION_PATH_RE = re.compile(r"^-[A-Za-z]((?:[/~.]|[A-Za-z]:).*)$")
 _PRINT_RE = re.compile(r"\s*(?:echo|printf)(?=\s|$)")
+# Words that open, join or close a group whose output can be used as a whole.
+_GROUP_RE = re.compile(
+    r"\s*(?:[{}]|(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function|coproc)"
+    r"(?=[\s<>]|$))"
+)
 _MAX_NESTING = 4
 
 
@@ -74,23 +79,34 @@ def _split_command(command: str) -> list[str]:
 def _without_text(command: str) -> str:
     """Drop Bash comments and the text that ``echo``/``printf`` only print.
 
-    Whatever could still turn that text into a target keeps the command as it
-    is: expansions, here-documents, pipes, redirections, unbalanced quotes.
+    Comments go as long as the quoting is known for certain, i.e. up to the first
+    ``$(``, ``${``, ``$[``, ``$'``, backtick or here-document. Printed text goes
+    only if nothing can turn it into a target: no expansion anywhere in the
+    command, no pipe behind it, no redirection of its own.
     """
-    if "$" in command or "`" in command or "<<" in command:
-        return command
     parts: list[list[str]] = [[]]  # simple commands and the separators between them
+    redirected: set[int] = set()  # parts with an unquoted < or >
     quote = ""
     word_start = True
-    only_printed = True
+    known = True
+    grouped = False
     i = 0
     while i < len(command):
         char = command[i]
+        following = command[i + 1 : i + 2]
         if char == "\\" and quote != "'":
             parts[-1].append(command[i : i + 2])
             word_start = False
             i += 2
             continue
+        if quote != "'" and (
+            char == "`"
+            or (char == "$" and following and following in "({['")
+            or (char == "<" and following == "<" and not quote)
+        ):
+            known = False
+            parts[-1].append(command[i:])
+            break
         if quote:
             if char == quote:
                 quote = ""
@@ -98,28 +114,41 @@ def _without_text(command: str) -> str:
             end = command.find("\n", i)
             i = len(command) if end < 0 else end
             continue
+        elif char == "&" and (following == ">" or command[i - 1 : i] in ("<", ">")):
+            redirected.add(len(parts) - 1)  # &>file, 2>&1
         elif char in ";&|\n":
-            if char == "|":
-                if command[i + 1 : i + 2] == "|":
-                    char = "||"
-                else:
-                    only_printed = False
+            if char == "|" and following == "|":
+                char = "||"
             parts += [[char], []]
             word_start = True
             i += len(char)
             continue
         elif char in "'\"":
             quote = char
-        elif char in "<>()":
-            only_printed = False
+        elif char in "<>":
+            redirected.add(len(parts) - 1)
+        elif char in "()":
+            grouped = True
         parts[-1].append(char)
-        word_start = not quote and char in " \t()"
+        word_start = not quote and char in " \t"
         i += 1
-    if quote:
-        return command
     texts = ["".join(part) for part in parts]
-    if only_printed:
-        texts = ["echo" if _PRINT_RE.match(text) else text for text in texts]
+    if known and quote:
+        return command
+    grouped = grouped or any(_GROUP_RE.match(text) for text in texts)
+    collected = "|" in texts or bool(redirected)  # the output goes somewhere
+    if (
+        known
+        and not any("$" in text for text in texts)
+        and not (collected and (grouped or "exec" in re.sub(r"[\"'\\]", "", command)))
+    ):
+        for index, text in enumerate(texts):
+            if (
+                _PRINT_RE.match(text)
+                and index not in redirected
+                and texts[index + 1 : index + 2] != ["|"]
+            ):
+                texts[index] = "echo"
     return "".join(texts)
 
 
@@ -152,7 +181,7 @@ def _path_arguments(command: str, depth: int = 0) -> set[str]:
         if attached:  # -C/path
             candidates.append(attached.group(1))
         for candidate in candidates:
-            if candidate and not candidate.startswith("-") and "://" not in candidate:
+            if candidate and "://" not in candidate:  # an option may be a file: rm -- -a/b
                 found.add(candidate)
     return found
 
