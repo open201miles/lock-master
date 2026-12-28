@@ -3,10 +3,14 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 GUARD_SCRIPT = ROOT / "permission-control" / "permissions_guard.py"
@@ -211,3 +215,136 @@ def test_permissions_docstring_documents_mechanical_guard() -> None:
     doc = PERM_MODULE.read_text(encoding="utf-8")
     assert "permissions_guard.py" in doc
     assert "kein Agent wird hierdurch technisch gezwungen" not in doc
+
+
+# --- Bash: path arguments are checked at their target (T-20261214-688781084) ---
+
+DENY_WRITES = {
+    "format": "lock-permissions-v1",
+    "default": "allow",
+    "rules": {"deny": ["Bash(*)"]},
+    "applies_to_agents": ["*"],
+}
+
+
+@pytest.fixture
+def guard():
+    spec = importlib.util.spec_from_file_location("_guard_under_test", GUARD_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def layout(tmp_path: Path) -> tuple[Path, Path]:
+    """A free working directory next to a folder that denies every Bash command."""
+    work = tmp_path / "work"
+    protected = tmp_path / "protected dir"
+    (work / "sub").mkdir(parents=True)
+    (protected / "deep").mkdir(parents=True)
+    _write_perm(protected, DENY_WRITES)
+    return work, protected
+
+
+def _decide(guard, command: str, cwd: Path) -> str:
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+    return guard.evaluate_pretooluse_payload(payload)["decision"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'rm -rf "{abs}/deep"',
+        'rm "{abs}/a.txt"',
+        'rm "{abs}"/*',
+        'cp a.txt "{abs}/"',
+        "mv a.txt '{abs}/b.txt'",
+        'rm "../protected dir/a.txt"',
+        "rm ../protected\\ dir/a.txt",
+        'cd sub && rm "../../protected dir/a.txt"',
+        'cd sub; cd ..; rm "../protected dir/a.txt"',
+        'echo x > "{abs}/a.txt"',
+        'echo x >"{abs}/a.txt"',
+        'true;rm "{abs}/a.txt"',
+        'tool --output="{abs}/a.txt"',
+        'dd if=a.txt of="{abs}/a.txt"',
+        'tar xf a.tar -C"{abs}"',
+        "bash -c 'rm \"{abs}/a.txt\"'",
+        'echo $(rm "{abs}/a.txt")',
+        'echo `rm "{abs}/a.txt"`',
+        'rm "{abs}/a.txt" "unbalanced',
+    ],
+)
+def test_bash_target_in_a_denied_folder_is_blocked(guard, layout, command: str) -> None:
+    work, protected = layout
+    if "unbalanced" in command:  # without quoting the space would split the path
+        protected = protected.rename(protected.with_name("protected"))
+    assert _decide(guard, command.replace("{abs}", protected.as_posix()), work) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf build a.txt",
+        "cp a.txt sub/b.txt",
+        "git commit -m 'remove the protected dir'",
+        "curl https://example.org/protected/a.txt",
+        "",
+    ],
+)
+def test_bash_without_a_denied_target_stays_allowed(guard, layout, command: str) -> None:
+    assert _decide(guard, command, layout[0]) == "allow"
+
+
+def test_rule_of_the_target_folder_decides_about_the_command(guard, tmp_path: Path) -> None:
+    target = tmp_path / "data"
+    target.mkdir()
+    _write_perm(target, {"default": "allow", "rules": {"deny": ["Bash(rm:*)"], "ask": ["Bash(mv:*)"]}})
+    work = tmp_path / "work"
+    work.mkdir()
+    assert _decide(guard, "rm ../data/a", work) == "deny"
+    assert _decide(guard, "mv a ../data/a", work) == "ask"
+    assert _decide(guard, "cat ../data/a", work) == "allow"
+
+
+def test_unreadable_rules_at_the_target_fail_closed(guard, tmp_path: Path) -> None:
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "LOCK.permissions.json").write_text("{broken", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    assert _decide(guard, "rm ../data/a", work) == "deny"
+
+
+def test_relative_file_path_is_resolved_against_cwd(guard, layout) -> None:
+    work, protected = layout
+    _write_perm(protected, {"default": "allow", "rules": {"deny": ["Write(**)"]}})
+    payload = {"tool_name": "Write", "tool_input": {"file_path": "../protected dir/a"}, "cwd": str(work)}
+    assert guard.evaluate_pretooluse_payload(payload)["decision"] == "deny"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive letters")
+def test_windows_spellings_of_the_target(guard, layout) -> None:
+    work, protected = layout
+    protected = protected.rename(protected.with_name("protected"))
+    posix = protected.as_posix()
+    msys = f"/{posix[0].lower()}{posix[2:]}"
+    for command in (f"rm {msys}/a.txt", f"del {protected}\\a.txt", f'del "{protected}\\a.txt"'):
+        assert _decide(guard, command, work) == "deny", command
+
+
+def test_odd_words_do_not_break_the_guard(guard, layout) -> None:
+    for command in ("rm \x00", "rm " + "a" * 5000, "rm ~nobody-here/x", "rm $(", "((((", "'", "a=" * 300):
+        assert _decide(guard, command, layout[0]) == "allow", command[:20]
+
+
+def test_hook_call_blocks_a_target_outside_the_working_directory(layout) -> None:
+    work, protected = layout
+    result = _run_guard(
+        stdin_payload={
+            "tool_name": "Bash",
+            "tool_input": {"command": f'rm "{protected.as_posix()}/a.txt"'},
+            "cwd": str(work),
+        }
+    )
+    assert result.returncode == 2
+    assert "LOCK.permissions.json" in result.stderr

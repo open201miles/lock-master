@@ -5,6 +5,11 @@ Evaluates agent tool calls against all applicable ``LOCK.permissions.json`` (or
 ``LOCK.permissions.txt``) files along the target path and its ancestor directories
 using ``permissions.evaluate``.
 
+For Bash the path arguments of the command are checked at their target as well,
+not only the working directory. This reads words, it is no sandbox: a path that
+the shell builds at run time (variables set in the command, globs over several
+folders, scripts, programs called by the command) stays unseen.
+
 Precedence across ancestors: ``deny > ask > allow`` (a child directory can never
 weaken an ancestor ``deny``). Malformed or unreadable permission files fail closed
 to ``deny`` (exit code 2).
@@ -21,6 +26,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -48,6 +54,93 @@ def _normalize_tool_name(tool_name: str) -> str:
     return raw
 
 
+_OPERATOR_CHARS = ";&|<>()"
+_MSYS_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
+_ATTACHED_OPTION_PATH_RE = re.compile(r"^-[A-Za-z]((?:[/~.]|[A-Za-z]:).*)$")
+_MAX_NESTING = 4
+
+
+def _split_command(command: str) -> list[str]:
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=_OPERATOR_CHARS)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        return list(lexer)
+    except ValueError:  # unbalanced quotes: rather too many candidates than none
+        return re.split(r"[\s;&|<>()\"']+", command)
+
+
+def _path_arguments(command: str, depth: int = 0) -> set[str]:
+    """Return every word of ``command`` that could name a path.
+
+    Deliberately conservative: a word that is no path only leads to the
+    permission files that apply to the working directory anyway.
+    """
+    words: set[str] = set()
+    # Bash drops unquoted backslashes, cmd and PowerShell use them as separators.
+    for variant in {command, command.replace("\\", "/")}:
+        words.update(_split_command(variant))
+
+    found: set[str] = set()
+    for word in words:
+        word = word.strip("`")
+        if not word or not word.strip(_OPERATOR_CHARS):
+            continue
+        if depth < _MAX_NESTING and re.search(r"[\s;&|<>()`]", word):
+            found |= _path_arguments(word.replace("`", " "), depth + 1)  # bash -c "...", $(...)
+        candidates = [word]
+        if "=" in word:  # --output=/path, NAME=/path, dd of=/path
+            candidates.append(word.split("=", 1)[1])
+        attached = _ATTACHED_OPTION_PATH_RE.match(word)
+        if attached:  # -C/path
+            candidates.append(attached.group(1))
+        for candidate in candidates:
+            if candidate and not candidate.startswith("-") and "://" not in candidate:
+                found.add(candidate)
+    return found
+
+
+def _to_path(raw: str) -> Path:
+    text = os.path.expandvars(raw)
+    if os.name == "nt":
+        text = _MSYS_DRIVE_RE.sub(lambda m: f"{m.group(1)}:/", text)
+    try:
+        return Path(text).expanduser()
+    except RuntimeError:  # unknown home directory
+        return Path(text)
+
+
+def _nearest_existing(path: Path) -> Path:
+    """Shorten ``path`` to its deepest existing part; a missing folder holds no rules.
+
+    Keeps long commands (here-documents) fast: a hook that runs into its time
+    limit no longer blocks. ``..`` is left to ``Path.resolve``.
+    """
+    if ".." in path.parts:
+        return path
+    while not os.path.lexists(path) and path.parent != path:
+        path = path.parent
+    return path
+
+
+def _bash_target_paths(command: str, cwd: Path) -> list[Path]:
+    """Resolve path arguments against ``cwd`` and every directory the command enters."""
+    bases = [cwd]
+    for match in _CD_OR_GIT_C_RE.finditer(command):
+        candidate = next((g for g in match.groups() if g), "")
+        if candidate:
+            entered = _to_path(candidate.rstrip(_OPERATOR_CHARS))
+            for base in (cwd / entered, bases[-1] / entered):
+                if base not in bases:
+                    bases.append(base)
+    targets = dict.fromkeys(bases)
+    for argument in sorted(_path_arguments(command)):
+        path = _to_path(argument)
+        for base in bases:
+            targets[_nearest_existing(base / path)] = None
+    return list(targets)
+
+
 def _extract_action_and_paths(payload: dict[str, Any]) -> tuple[str, list[Path]]:
     tool_raw = str(payload.get("tool_name") or payload.get("tool") or "").strip()
     tool_input = payload.get("tool_input")
@@ -58,7 +151,8 @@ def _extract_action_and_paths(payload: dict[str, Any]) -> tuple[str, list[Path]]
     paths: list[Path] = []
     cwd_raw = payload.get("cwd") or tool_input.get("cwd")
     if isinstance(cwd_raw, str) and cwd_raw.strip():
-        paths.append(Path(cwd_raw.strip()))
+        paths.append(_to_path(cwd_raw.strip()))
+    cwd = paths[0] if paths else Path.cwd()
 
     if norm_tool == "Bash":
         command = str(
@@ -67,10 +161,7 @@ def _extract_action_and_paths(payload: dict[str, Any]) -> tuple[str, list[Path]]
             or tool_input.get("cmd")
             or ""
         ).strip()
-        for match in _CD_OR_GIT_C_RE.finditer(command):
-            candidate = next((g for g in match.groups() if g), "")
-            if candidate:
-                paths.append(Path(candidate))
+        paths.extend(_bash_target_paths(command, cwd))
         action = f"Bash({command})" if command else "Bash"
     elif norm_tool in {"Write", "Read"}:
         file_path = str(
@@ -81,7 +172,7 @@ def _extract_action_and_paths(payload: dict[str, Any]) -> tuple[str, list[Path]]
             or ""
         ).strip()
         if file_path:
-            paths.append(Path(file_path))
+            paths.append(cwd / _to_path(file_path))
             action = f"{norm_tool}({file_path.replace(chr(92), '/')})"
         else:
             action = norm_tool
@@ -93,7 +184,7 @@ def _extract_action_and_paths(payload: dict[str, Any]) -> tuple[str, list[Path]]
             or ""
         ).strip()
         if arg_path:
-            paths.append(Path(arg_path))
+            paths.append(cwd / _to_path(arg_path))
             action = f"{norm_tool}({arg_path.replace(chr(92), '/')})"
         else:
             action = norm_tool
@@ -107,9 +198,12 @@ def discover_permission_files(target_path: Path) -> list[Path]:
     """Return all LOCK.permissions.{json,txt} files from ``target_path`` up to filesystem root."""
     try:
         resolved = target_path.expanduser().resolve(strict=False)
-    except OSError:
+    except (OSError, RuntimeError, ValueError):
         resolved = target_path
-    start = resolved if resolved.is_dir() else resolved.parent
+    try:
+        start = resolved if resolved.is_dir() else resolved.parent
+    except (OSError, ValueError):  # e.g. a word that is too long for a file name
+        start = resolved.parent
     found: list[Path] = []
     seen: set[Path] = set()
     for directory in (start, *start.parents):

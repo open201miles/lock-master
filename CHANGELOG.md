@@ -7,6 +7,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### `permissions_guard`: Bash targets are checked, not only the working directory (T-20261214-688781084)
+
+- `rm /other/path` or `cp x ../protected/` was only checked against the `LOCK.permissions.json` files above the working directory. The guard now also reads the path arguments of the command (quoted and escaped names, options such as `--output=/path` and `-C/path`, redirects, `bash -c "..."`, `$(...)`, Git Bash and Windows spellings) and checks the rules at each target. Relative names are resolved against `cwd` and every folder the command enters with `cd` or `git -C`.
+- A relative `file_path` of the write and read tools is resolved against the `cwd` of the call instead of the folder the hook runs in.
+- Paths the shell only builds at run time stay unseen; the module text says so.
+
 ### `--check-dir`: no extra file-system query per file (T-20261128-909000315)
 
 - The descendant walk classified every entry with its own `lstat`. It now uses the file information that the directory listing already contains. Which links are followed, skipped or reported as undetermined has not changed.
