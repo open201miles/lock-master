@@ -267,7 +267,7 @@ The following matrix compares `lock-master` against traditional file locking, di
 | **INV-PERM-07** | **Declarative Permission Engine** | Evaluates action intents against `LOCK.permissions.json` using deterministic priority (`deny` > `ask` > `allow` > default) and regex path matching. |
 | **INV-AUDIT-08** | **Read-Only Inspection & Atomic Cache** | `lock_scan.py` is read-only by default; cache exports (`LOCK-CACHE.md`) are written atomically without altering workspace lock states. |
 | **INV-LIC-09** | **100% Permissive Dependency Stack** | Zero external runtime dependencies (Python standard library only); development and QA tools are strictly MIT/PSFL/BSD-3-Clause audited. |
-| **INV-SLA-10** | **Dual Security Response SLA** | Committed 48-hour response and 5-business-day triage window via canonical security contacts (`security@open-bricks.org`, `security@ellmos.ai`). |
+| **INV-SLA-10** | **Dual Security Response SLA** | Committed 48-hour response and 5-business-day triage window via GitHub Private Vulnerability Reporting. |
 
 ---
 
@@ -729,8 +729,8 @@ Our continuous integration matrix validates:
 
 ## <a id="sec-15"></a><a id="security-policy"></a>15. Security Policy & Vulnerability SLAs
 
-Security disclosures are handled under strict zero-egress, local-first protocols. See [SECURITY.md](SECURITY.md) for vulnerability disclosure guidelines, PGP keys, and our dual SLA commitments:
-- **Initial Response SLA**: Within **48 hours** (`security@open-bricks.org`, `security@ellmos.ai`).
+Security disclosures are handled under strict zero-egress, local-first protocols. See [SECURITY.md](SECURITY.md) for vulnerability disclosure guidelines and our dual SLA commitments:
+- **Initial Response SLA**: Within **48 hours** via GitHub Private Vulnerability Reporting.
 - **Triage & Assessment**: Within **5 business days**.
 - **Remediation Target**: Fixes deployed within **30 calendar days**.
 
