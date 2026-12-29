@@ -972,6 +972,15 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
             print(f"lock_scan --check-dir: {target} -- UNDETERMINED (sparse exclusion unverified).")
         return 1
     if not target.exists() and creation is None and sparse_kind is None:
+        if lock_utils.extended_path(target).exists():
+            # It exists, but Git, pointer and twin lookups below do not reach a path this long.
+            if as_json:
+                print(json.dumps({"checked": str(target), "error": "target-path-too-long",
+                                  "locks": [], "descendants_complete": False}, ensure_ascii=False))
+            else:
+                print(f"lock_scan --check-dir: {target} -- UNDETERMINED (path too long); "
+                      "ask for a parent folder instead.")
+            return 1
         msg = f"lock_scan --check-dir: {target} does not exist -- not 'free', a usage error."
         if as_json:
             print(json.dumps({"checked": str(target), "error": "target-not-found"},

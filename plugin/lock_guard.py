@@ -1604,7 +1604,7 @@ def describe(lock_path: Path) -> str:
     data = lu.parse_lock_file(lock_path)
     return (f"{clean(lock_path, 300)} (owner: {clean(data.get('owner', '?'))}, host: {clean(data.get('host', '?'))}, "
             f"purpose: {clean(data.get('purpose', '?'))})"
-            + (" [unclear fields: contains a line separator other than CR or LF; its holder has to rewrite it]"
+            + (" [unclear fields: contains a line separator other than CR or LF; read the file: only the user removes a user lock, otherwise its holder deletes it and creates a new one]"
                if data.ambiguous else ""))
 
 

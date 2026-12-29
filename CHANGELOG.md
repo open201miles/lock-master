@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed: free text in a lock can no longer add fields
 
 - Lock files were read with `str.splitlines()`, which also splits at U+2028, U+2029, U+0085 and some control characters. A `purpose` containing one of them could replace `owner` or `expires_after`. Only CR and LF end a line now, in the core, the team board, the plugin and the reference push guard. Text behind such a character is dropped.
-- A lock file that contains one of these characters is never weakened by it: it does not expire by itself, its `operations` and `protected_paths` do not narrow it, cleanup keeps it, and the plugin holds off its own owner too, because the text behind the separator may say `removable_by: user`. It has to be removed or rewritten.
+- A lock file that contains one of these characters is never weakened by it: it does not expire by itself, its `operations` and `protected_paths` do not narrow it, cleanup keeps it, and the plugin holds off its own owner too, because the text behind the separator may say `removable_by: user`. Its holder has to delete it and create a new one; if the hidden text makes it a user lock, only the user may.
 - A byte order mark no longer hides the first field, and a `not_before` outside the representable range keeps the lock instead of raising an error.
 - `lock_create.py` refuses these characters, line breaks and lone surrogates in every field; until now `--release-condition`, `--host` and `--expires` were written unchecked. `bulk_lock` replaces them with a space.
 
@@ -22,6 +22,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 - A lock whose full path exceeds the classic 259 characters was treated as expired, so its folder was reported free. It is read now.
 - `--check-dir` stopped with `unreadable-directory` at the first folder beyond about 247 characters. These folders are now searched as well, also by the system-wide scan and `prune_stale_locks.py`, which used to skip them silently.
+- `--check-dir` on a folder that is itself beyond the limit said it does not exist (exit code 2). It now reports UNDETERMINED with `target-path-too-long` (exit code 1) and asks for a parent folder.
 
 ### Fixed: `no_mirror` in a `REPO.pointer.json` is bound to the repository
 
