@@ -1,4 +1,5 @@
 """T-20261229-221887041 (2): a lock on one worktree must also stop a push of that worktree's work from a sibling."""
+import subprocess
 import time
 
 import pytest
@@ -101,3 +102,63 @@ def test_out_of_time_is_not_free(trees):
     _clone, _other, sib = trees
     for rest in (None, ["origin", "sib"]):
         assert "in time" in lock_guard.other_worktree_denial(sib, rest, lock_guard.Session({}), time.monotonic() - 1)
+
+
+@pytest.mark.parametrize("cmd", ["git push", "git push origin sib", "git commit -q --allow-empty -m x && git push"])
+def test_an_unborn_branch_elsewhere_blocks_nobody(trees, cmd):
+    clone, other, sib = trees
+    git(other, "checkout", "-q", "--orphan", "unborn")
+    assert not denied(bash(cmd, sib))
+    lock_other(clone)
+    assert denied(bash("git push origin HEAD:unborn", sib))
+    assert not denied(bash("git push origin sib", sib))
+
+
+def test_git_without_z_for_the_worktree_list(trees, monkeypatch):
+    clone, _other, sib = trees
+    real = lock_guard._git
+    monkeypatch.setattr(lock_guard, "_git", lambda top, *a, until=None: (
+        (129, "") if a[:2] == ("worktree", "list") and "-z" in a else real(top, *a, until=until)))
+    assert not denied(bash("git push origin other", sib))
+    lock_other(clone)
+    assert not denied(bash("git push origin sib", sib))
+    assert denied(bash("git push origin other", sib))
+
+
+def test_a_second_remote_changes_nothing(trees):
+    clone, other, sib = trees
+    git(clone, "remote", "add", "fork", str(clone.parent / "fork.git"))
+    lock_other(clone)
+    for cmd in ("git push", "git push origin sib", "git push fork sib"):
+        assert not denied(bash(cmd, sib)), cmd
+    for cmd in ("git push origin other", "git push fork HEAD:other", "git push https://example.com/x.git sib"):
+        assert denied(bash(cmd, sib)), cmd
+    git(sib, "merge", "-q", "--no-edit", "other")
+    git(other, "push", "-q", "origin", "other")
+    assert not denied(bash("git push origin sib", sib))
+    assert denied(bash("git push fork sib", sib))  # published on origin only
+
+
+@pytest.mark.parametrize("cmd", ["git push origin other", "git push origin --all", "git push origin HEAD:other"])
+def test_a_rebase_in_the_locked_worktree_hides_nothing(trees, cmd):
+    clone, other, sib = trees
+    commit(clone, "o.py", "conflict")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(other, "rebase", "-q", "main")
+    assert "branch" not in git(other, "worktree", "list", "--porcelain").split(str(other.name), 1)[1].split("\n\n")[0]
+    lock_other(clone)
+    assert denied(bash(cmd, sib))
+    assert not denied(bash("git push origin sib", sib))
+
+
+def test_config_that_maps_a_branch_to_another_name(trees):
+    clone, _other, sib = trees
+    lock_other(clone)
+    git(sib, "config", "push.default", "upstream")
+    git(sib, "config", "branch.sib.remote", "origin")
+    git(sib, "config", "branch.sib.merge", "refs/heads/other")
+    assert denied(bash("git push origin sib", sib))
+    git(sib, "config", "push.default", "simple")
+    assert not denied(bash("git push origin sib", sib))
+    git(sib, "config", "remote.origin.push", "refs/heads/sib:refs/heads/other")
+    assert denied(bash("git push origin sib", sib))
