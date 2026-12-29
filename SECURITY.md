@@ -18,14 +18,13 @@
 
 If you discover a potential security vulnerability in `lock-master`, please report it responsibly:
 
-1. **Do not open a public issue.**
+1. **Do not put vulnerability details into a public issue.**
 2. **Preferred Method**: Use GitHub Private Vulnerability Reporting via  
    [Security Advisories](https://github.com/open201miles/lock-master/security/advisories) → *New draft security advisory*.
-3. **Alternative Method**: Contact the maintainers directly via email:
-   - `security@open-bricks.org` (Roof organization security contact)
-   - `security@ellmos.ai`
-   - `support@lukasgeiger.com`
-   - `lukas@open-bricks.org`
+3. **Detail-free fallback** (if the advisory link shows no reporting form): open a
+   [security contact request](https://github.com/open201miles/lock-master/issues/new?title=Security%20contact%20request)
+   that contains only the words "Security contact request". A maintainer will then arrange a private channel.
+4. There is no monitored security mailbox. Please do not report by email.
 
 Include detailed reproduction steps, environment details (OS, Python version), affected lock types, and an impact assessment.
 
@@ -59,14 +58,13 @@ Include detailed reproduction steps, environment details (OS, Python version), a
 
 Wenn Sie eine Sicherheitslücke in `lock-master` entdecken, melden Sie diese bitte verantwortungsvoll:
 
-1. **Erstellen Sie kein öffentliches GitHub-Issue.**
+1. **Schreiben Sie keine Schwachstellendetails in ein öffentliches GitHub-Issue.**
 2. **Bevorzugter Weg**: Nutzen Sie die private Sicherheitsberatung auf GitHub via  
    [Security Advisories](https://github.com/open201miles/lock-master/security/advisories) → *New draft security advisory*.
-3. **Alternativer Weg**: Kontaktieren Sie uns direkt per E-Mail:
-   - `security@open-bricks.org` (Sicherheitskontakt der Dachorganisation)
-   - `security@ellmos.ai`
-   - `support@lukasgeiger.com`
-   - `lukas@open-bricks.org`
+3. **Ausweichweg ohne Details** (falls der Link kein Meldeformular zeigt): eine
+   [Sicherheitskontakt-Anfrage](https://github.com/open201miles/lock-master/issues/new?title=Security%20contact%20request)
+   eröffnen, die nur die Worte „Security contact request“ enthält. Ein Maintainer vereinbart dann einen vertraulichen Kanal.
+4. Es gibt kein überwachtes Postfach für Sicherheitsmeldungen. Bitte nicht per E-Mail melden.
 
 Bitte geben Sie eine genaue Problembeschreibung, Reproduktionsschritte, Betriebssystem-/Python-Version und das erwartete Sicherheitsrisiko an.
 

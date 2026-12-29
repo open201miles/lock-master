@@ -267,7 +267,7 @@ Die folgende Matrix vergleicht `lock-master` mit traditionellen Dateisperren, ve
 | **INV-PERM-07** | **Deklarative Berechtigungs-Engine** | Wertet Aktionen gegen `LOCK.permissions.json` mit strikter Priorität (`deny` > `ask` > `allow` > Default) und Regex-Pfadprüfung aus. |
 | **INV-AUDIT-08** | **Read-Only-Inspektion & Atomarer Cache** | `lock_scan.py` liest rein passiv; Cache-Exporte (`LOCK-CACHE.md`) werden atomar geschrieben, ohne aktive Sperren zu beeinflussen. |
 | **INV-LIC-09** | **100% Permissiver Abhängigkeits-Stack** | Null externe Laufzeit-Abhängigkeiten (reine Python-Standardbibliothek); Entwicklungs- und Test-Tools sind streng nach MIT/PSFL/BSD-3-Clause auditiert. |
-| **INV-SLA-10** | **Duales Sicherheits-Response-SLA** | Verlässliche Reaktionszeit von 48 Stunden und 5 Werktagen Triage über kanonische Sicherheitskontakte (`security@open-bricks.org`, `security@ellmos.ai`). |
+| **INV-SLA-10** | **Duales Sicherheits-Response-SLA** | Verlässliche Reaktionszeit von 48 Stunden und 5 Werktagen Triage über GitHubs private Schwachstellenmeldung. |
 
 ---
 
@@ -643,8 +643,8 @@ Unsere Continuous-Integration-Matrix garantiert:
 
 ## <a id="sec-15"></a><a id="sicherheitsrichtlinie"></a>15. Sicherheitsrichtlinie & Schwachstellen-SLAs
 
-Sicherheitsrelevante Meldungen werden nach strikten Zero-Egress- und Local-First-Prinzipien behandelt. Siehe [SECURITY.md](SECURITY.md) für Meldeverfahren, PGP-Schlüssel und unsere verbindlichen SLAs:
-- **Erste Rückmeldung**: Innerhalb von **48 Stunden** (`security@open-bricks.org`, `security@ellmos.ai`).
+Sicherheitsrelevante Meldungen werden nach strikten Zero-Egress- und Local-First-Prinzipien behandelt. Siehe [SECURITY.md](SECURITY.md) für Meldeverfahren und unsere verbindlichen SLAs:
+- **Erste Rückmeldung**: Innerhalb von **48 Stunden** über GitHubs private Schwachstellenmeldung.
 - **Triage & Einstufung**: Innerhalb von **5 Werktagen**.
 - **Behebungsziel**: Patches bereitgestellt innerhalb von maximal **30 Kalendertagen**.
 

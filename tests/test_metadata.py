@@ -270,7 +270,7 @@ def test_third_party_licenses_metadata():
     assert "MIT License" in content
     assert "pytest" in content
     assert "ruff" in content
-    assert "security@open-bricks.org" in content
+    assert "Private Vulnerability Reporting" in content
 
 
 def test_marketing_log_present():
@@ -318,6 +318,18 @@ def test_ci_stale_workflow_present():
     assert "exempt-pr-labels:" in content
 
 
+def test_no_public_document_names_an_undeliverable_address():
+    """Reports sent to these domains reach nobody."""
+    documents = [*ROOT.glob("*.md"), ROOT / "llms.txt", ROOT / "pyproject.toml"]
+    dead = ("@ellmos.ai", "@open-bricks.org", "@lukasgeiger.com")
+    hits = [
+        f"{path.name}: {address}"
+        for path in documents if path.is_file() and path.name != "CHANGELOG.md"
+        for address in dead if address in path.read_text(encoding="utf-8")
+    ]
+    assert hits == []
+
+
 def test_security_policy_bilingual_parity():
     """Verify that SECURITY.md provides bilingual English and German policies with official contacts and SLAs."""
     sec_file = ROOT / "SECURITY.md"
@@ -325,10 +337,7 @@ def test_security_policy_bilingual_parity():
     content = sec_file.read_text(encoding="utf-8")
     assert "## English" in content
     assert "## Deutsch" in content
-    assert "security@open-bricks.org" in content
-    assert "security@ellmos.ai" in content
-    assert "support@lukasgeiger.com" in content
-    assert "lukas@open-bricks.org" in content
+    assert content.count("title=Security%20contact%20request") == 2
     assert "1.6.x" in content
     assert "48 hours" in content or "48 Stunden" in content
     assert "5 business days" in content or "5 Werktagen" in content
