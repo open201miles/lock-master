@@ -7,6 +7,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-29
+
 ### `permissions_guard`: more ways to enter a folder, fewer false alarms (T-20261228-544645696)
 
 - Relative names are now also resolved after `pushd`, `cd` with options (`cd -P -- dir`), and `git` with other options before or between several `-C`, e.g. `git --no-pager -C dir`. So far these commands were only checked against the rules of the working directory.
@@ -72,6 +74,26 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - With `slot_manifests`: overlay clones see mirror locks in both directions, scoped file checks are mapped per twin,
   a stale `no_mirror` fact ends in `index-unresolved`, twins are resolved at the verified git boundary, and a
   `slot_manifest_repo_ids` filter limits the scope. See LOCK-SYSTEM.md, section on overlay modes.
+
+### New: `permissions_guard`, a PreToolUse adapter for `LOCK.permissions.json`
+
+- `permission-control/permissions_guard.py` (hook on stdin, or `--check`) enforces the rules of the target and its parent folders: `deny` wins over `ask` over `allow`, and unreadable or malformed input denies. It is not wired into the plugin hooks; it runs only where you register it. The two entries on it below describe this first released state.
+
+### Twin resolution and lock checks: more layouts
+
+- A synced mirror outside the clone roots that still has an old `.git` directory is indexed again, so locks there are seen from the clone.
+- Source clones below an `<owner>/<name>` clone root (one folder per commit) inherit the mirror of `<name>` when its pointer declares that repository; an unreadable pointer keeps them blocked. `strict_overlays` and the overlay checks apply to them too.
+- Overlay entries without `slot_manifests` are validated (repository id, rule, duplicates) and fail closed.
+- Scoped locks keep their scope across the paths of linked worktrees. New option `--check-dir <path> --verify-sparse-excluded` for paths that a sparse checkout leaves out.
+
+### `LOCK-CACHE`: heartbeat interval per cache
+
+- Each entry under `caches` may set `refresh_seconds` (positive integer, default 1800) for rewriting unchanged content. An invalid value ends `lock_scan --write-cache` with exit code 2 before any cache is written.
+
+### Watcher switch tool and module metadata
+
+- `tools/switch_watcher_to_checkout.py` moves the Windows watcher task from a copied folder to a checkout (dry run by default, `--apply`, `--rollback`).
+- The module manifest declares `description_i18n`, `ui.surfaces` and the README languages. Repository links point to `open201miles/lock-master`.
 
 ## [1.11.0] - 2026-11-30
 
