@@ -208,7 +208,13 @@ def extended_path(path: Path) -> Path:
 
     Without it a lock with a long path looks like a missing file, and thus like no lock."""
     text = str(path)
-    if os.name != "nt" or len(text) < 240 or not path.is_absolute() or text.startswith("\\\\?\\"):
+    if (os.name != "nt" or not path.is_absolute() or text.startswith(("\\\\?\\", "\\\\.\\"))
+            or len(text.encode("utf-16-le", "surrogatepass")) < 480):  # 240 UTF-16 units
+        return path
+    try:
+        # The prefix switches off what Windows otherwise does itself: "..", trailing dots and spaces.
+        text = os.path.abspath(text)
+    except (OSError, ValueError):
         return path
     return Path("\\\\?\\UNC" + text[1:] if text.startswith("\\\\") else "\\\\?\\" + text)
 
@@ -354,7 +360,10 @@ def lock_not_before(lock_path: Path,
     if parsed is None:
         return None
     if parsed.tzinfo is not None:
-        parsed = parsed.astimezone().replace(tzinfo=None)
+        try:
+            parsed = parsed.astimezone().replace(tzinfo=None)
+        except (OSError, OverflowError, ValueError):
+            return None
     return parsed
 
 
@@ -383,7 +392,10 @@ def locked_operations(lock_path: Path) -> list[str]:
     Empty list = the lock is not operation-scoped (it locks the whole area
     according to its mode/type). Non-empty list = ONLY these operations are
     locked; all other work on the project remains allowed."""
-    raw = parse_lock_file(lock_path).get("operations", "")
+    data = parse_lock_file(lock_path)
+    if data.ambiguous:
+        return []
+    raw = data.get("operations", "")
     return [op.strip() for op in raw.split(",") if op.strip()]
 
 
@@ -402,14 +414,22 @@ def is_lock_file(name: str) -> bool:
     return LOCK_RE.match(name) is not None
 
 
-def normalize_lock_fields(data: dict[str, str]) -> dict[str, str]:
+class LockFields(dict):
+    """Fields of a lock file. `ambiguous`: the text contains a line separator other than CR and LF, so
+    readers can disagree about its fields. Such a lock is never narrowed and never expires by itself."""
+
+    ambiguous = False
+
+
+def normalize_lock_fields(data: dict[str, str]) -> LockFields:
     """Map alternative field names onto canonical names.
 
     Only safe 1:1 mappings. Started/Expires fields are NOT mapped because
     third-party formats may use timezone suffixes and absolute timestamps
     that _parse_created/parse_duration cannot handle. Returns a copy;
     original keys are preserved."""
-    result = dict(data)
+    result = LockFields(data)
+    result.ambiguous = getattr(data, "ambiguous", False)
     field_map = {
         "task": "purpose",
         "reason": "purpose",
@@ -428,9 +448,11 @@ def normalize_lock_fields(data: dict[str, str]) -> dict[str, str]:
     return result
 
 
-# Characters a lock field must not contain: controls and everything str.splitlines()
-# treats as a line end (U+0085, U+2028, U+2029 included).
-FIELD_BREAKS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+# Characters a lock field must not contain: controls, everything str.splitlines()
+# treats as a line end (U+0085, U+2028, U+2029 included), and surrogates, which UTF-8 cannot store.
+FIELD_BREAKS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
+# What str.splitlines() splits at besides CR and LF.
+OTHER_LINE_ENDS = re.compile(r"[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 
 
 def lock_lines(text: str) -> list[str]:
@@ -442,14 +464,18 @@ def lock_lines(text: str) -> list[str]:
     return lines[:-1] if not lines[-1] else lines
 
 
-def _parse_lock_text(text: str) -> dict[str, str]:
+def _parse_lock_text(text: str) -> LockFields:
     """The parser behind parse_lock_file, on text that was already read.
 
     Last value wins on duplicate keys. The push guard mirrors this; a regex
-    taking the FIRST match made the two disagree about the same file."""
-    data: dict[str, str] = {}
+    taking the FIRST match made the two disagree about the same file.
+
+    Text after another line separator is dropped, not read as a field; the
+    result is marked `ambiguous` (see LockFields)."""
+    data = LockFields()
+    data.ambiguous = OTHER_LINE_ENDS.search(text) is not None
     for line in lock_lines(text):
-        stripped = line.strip()
+        stripped = OTHER_LINE_ENDS.split(line.strip().lstrip("\ufeff").strip(), maxsplit=1)[0].strip()
         if not stripped or stripped.startswith("#"):
             continue
         if ":" not in stripped:
@@ -467,7 +493,7 @@ def _parse_lock_text(text: str) -> dict[str, str]:
     return normalize_lock_fields(data)
 
 
-def parse_lock_file(lock_path: Path) -> dict[str, str]:
+def parse_lock_file(lock_path: Path) -> LockFields:
     """Parse a LOCK file into a key:value dict (keys lowercased).
 
     An unreadable file yields {} -- indistinguishable from an empty one. Any
@@ -476,7 +502,7 @@ def parse_lock_file(lock_path: Path) -> dict[str, str]:
     try:
         text = extended_path(lock_path).read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return {}
+        return LockFields()
     return _parse_lock_text(text)
 
 
@@ -617,6 +643,9 @@ def is_expired(lock_path: Path, now: datetime | None = None,
     """
     if is_ambiguous_lock(lock_path.name):
         return False
+    data = parse_lock_file(lock_path) if data is None else data
+    if getattr(data, "ambiguous", False):
+        return False
     now_utc = datetime.now(timezone.utc) if now is None else _as_utc(now)
     if is_until_lock(lock_path, data=data):
         moment = lock_not_before(lock_path, data)
@@ -625,10 +654,9 @@ def is_expired(lock_path: Path, now: datetime | None = None,
         now_local = now_utc.astimezone().replace(tzinfo=None)
         if now_local <= moment:
             return False
-        fields = parse_lock_file(lock_path) if data is None else data
-        if not fields.get("release_condition"):
+        if not data.get("release_condition"):
             return True
-        return (fields.get("release_mode") or "all").strip().lower() == "any"
+        return (data.get("release_mode") or "all").strip().lower() == "any"
     if is_protected_lock(lock_path, data=data):
         return False
 
@@ -639,8 +667,7 @@ def is_expired(lock_path: Path, now: datetime | None = None,
     if source == "invalid" or now_utc is None:
         return False
 
-    raw_exp = (data.get("expires_after") if data is not None
-               else parse_lock_file(lock_path).get("expires_after"))
+    raw_exp = data.get("expires_after")
     if raw_exp:
         m = _DURATION_RE.match(raw_exp)
         if m:
@@ -1135,7 +1162,7 @@ def protected_relative_paths(lock_path: Path) -> list[Path] | None:
     except (OSError, UnicodeError):
         return None
     data = _parse_lock_text(text)
-    if is_protected_lock(lock_path, data=data):
+    if data.ambiguous or is_protected_lock(lock_path, data=data):
         return None
     if data.get("paths_version") != "1" or not data.get("protected_paths"):
         return None
@@ -1225,16 +1252,36 @@ def _linked_worktrees_below(main_dir: Path) -> list[Path]:
                     or any(field.split(b" ", 1)[0] == b"prunable" for field in fields)):
                 continue
             top = Path(os.fsdecode(first[len(b"worktree "):]))
-            if (top.is_absolute() and main_dir in top.parents
-                    and (top / ".git").is_file() and top.resolve() == top):
+            if not top.is_absolute() or main_dir not in top.parents or str(top.resolve()) != str(top):
+                continue
+            kind, _, git_dir = (top / ".git").read_text(encoding="utf-8").strip().partition(": ")
+            if kind == "gitdir" and (top / git_dir).resolve().parent == main_dir / ".git" / "worktrees":
                 found.append(top)
         return found
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return []
 
 
-def main_clone_locks(main_dir: Path, main_target: Path, now: datetime | None = None):
-    """Locks of the main clone that bind the matching path of a linked worktree.
+def _only_in_other_worktrees(source_dir: Path, paths: list[Path], others: list[Path],
+                             main_target: Path, own: Path) -> bool:
+    """Whether every protected path lies in one of `others` and has no counterpart below `own`."""
+    try:
+        for path in paths:
+            named, area = source_dir / path, (source_dir / path).resolve()
+            # The path as written and where it leads must both be in that worktree. Compared with exact
+            # case: on a case-sensitive folder another spelling is another directory.
+            if not any((area == top or top in area.parents) and str(area).startswith(str(top))
+                       and (named == top or top in named.parents) for top in others):
+                return False
+            if os.path.lexists(extended_path(own / area.relative_to(main_target))):
+                return False  # this worktree has a folder of the same name itself
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def main_clone_locks(main_dir: Path, main_target: Path, own: Path, now: datetime | None = None):
+    """Locks of the main clone that bind `own`, the path in a linked worktree that matches `main_target`.
 
     A lock limited to other linked worktrees kept inside the main clone
     (`protected_paths: .worktrees/other`) does not: those folders have no
@@ -1248,8 +1295,7 @@ def main_clone_locks(main_dir: Path, main_target: Path, now: datetime | None = N
         if paths:
             if others is None:
                 others = [top for top in _linked_worktrees_below(main_dir) if main_target in top.parents]
-            areas = [(source_dir / path).resolve() for path in paths]
-            if all(any(area == top or top in area.parents for top in others) for area in areas):
+            if others and _only_in_other_worktrees(source_dir, paths, others, main_target, own):
                 continue
         kept.append(hit)
     return kept
@@ -1271,7 +1317,7 @@ def active_locks_for_path(path: Path, now: datetime | None = None):
     out = active_locks_in_ancestry(path, now)
     projection = worktree_main_target(path)
     if projection is not None:
-        out.extend(main_clone_locks(*projection, now))
+        out.extend(main_clone_locks(*projection, path, now))
     return out
 
 
@@ -2109,7 +2155,9 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
         return paths, names
 
     explicit_paths, explicit_names = no_mirror_keys(twin_config.get("no_mirror"))
-    cached_paths, cached_names = no_mirror_keys(index.get("no_mirror"))
+    # Names in the index are only trusted from the configuration: an index built by an older version
+    # also lists names taken from pointers, which may belong to another repository.
+    cached_paths, _ = no_mirror_keys(index.get("no_mirror"))
     inventory_marks = index.get("no_mirror_inventory", [])
 
     # Walk UP to the clone root, not just the given directory. A lock at the
@@ -2190,7 +2238,7 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
             ancestor_key = _path_key(ancestor)
             root_name = ancestor.name.lower() if ancestor.parent in clone_roots else ""
             explicitly_standalone = ancestor_key in explicit_paths or root_name in explicit_names
-            if (explicitly_standalone or ancestor_key in cached_paths or root_name in cached_names
+            if (explicitly_standalone or ancestor_key in cached_paths
                     or _inventory_confirms_no_mirror(inventory_marks, ancestor, bool(root_name))):
                 if "slot_manifests" in twin_config:
                     if not explicitly_standalone and not locator.confirms_slot_no_mirror(lookup_ancestor):

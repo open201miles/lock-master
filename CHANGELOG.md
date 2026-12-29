@@ -9,12 +9,14 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed: free text in a lock can no longer add fields
 
-- Lock files were read with `str.splitlines()`, which also splits at U+2028, U+2029, U+0085 and some control characters. A `purpose` containing one of them could replace `owner` or `expires_after`. Only CR and LF end a line now, in the core, the team board, the plugin and the reference push guard.
-- `lock_create.py` refuses these characters and line breaks in every field; until now `--release-condition`, `--host` and `--expires` were written unchecked. `bulk_lock` replaces them with a space.
+- Lock files were read with `str.splitlines()`, which also splits at U+2028, U+2029, U+0085 and some control characters. A `purpose` containing one of them could replace `owner` or `expires_after`. Only CR and LF end a line now, in the core, the team board, the plugin and the reference push guard. Text behind such a character is dropped.
+- A lock file that contains one of these characters is never weakened by it: it does not expire by itself, and its `operations` and `protected_paths` do not narrow it. It has to be removed or rewritten by its holder.
+- A byte order mark no longer hides the first field, and a `not_before` outside the representable range keeps the lock instead of raising an error.
+- `lock_create.py` refuses these characters, line breaks and lone surrogates in every field; until now `--release-condition`, `--host` and `--expires` were written unchecked. `bulk_lock` replaces them with a space.
 
 ### Fixed: a lock on one worktree no longer blocks its siblings
 
-- A lock in the main clone that is limited to another linked worktree below it (`protected_paths: .worktrees/other`) made every other worktree of that repository report "locked" when asked at its root, and stopped its pushes. Such a lock now binds only that worktree. The main clone itself, locks without paths, unreadable scopes and folders that are not registered worktrees are handled as before.
+- A lock in the main clone that is limited to another linked worktree below it (`protected_paths: .worktrees/other`) made every other worktree of that repository report "locked" when asked at its root, and stopped its pushes. Such a lock now binds only that worktree, unless the asking worktree has a folder of the same name itself. The main clone itself, locks without paths, unreadable scopes and folders that are not registered worktrees are handled as before.
 
 ### Fixed: long paths on Windows
 

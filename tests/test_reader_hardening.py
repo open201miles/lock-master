@@ -98,6 +98,51 @@ def test_team_board_message_stays_one_line(tmp_path, sep):
     assert sep not in lock.read_text(encoding="utf-8")
 
 
+# A stray separator must never weaken a lock: it is not narrowed, not limited and does not expire.
+
+@pytest.mark.parametrize("sep", BREAKS)
+def test_a_separator_never_ends_or_narrows_a_lock(tmp_path, sep):
+    until = tmp_path / "LOCK.until.a.txt"
+    until.write_text(body(not_before="2020-01-01T00:00:00Z", purpose=f"x{sep}release_condition: open"), encoding="utf-8")
+    assert not lock_utils.is_expired(until)
+    assert not lock_push_guard.until_lock_expired(until)
+    area = tmp_path / "LOCK.area.txt"
+    area.write_text(body(operations=f"edit{sep}# note"), encoding="utf-8")
+    assert lock_utils.locked_operations(area) == []
+    area.write_text(body(type=f"user{sep}# note"), encoding="utf-8")
+    assert lock_utils.is_user_lock(area)
+    area.write_text(body(paths_version=1, protected_paths="src", purpose=f"x{sep}protected_paths: docs"), encoding="utf-8")
+    assert lock_utils.protected_relative_paths(area) is None
+    area.write_text(body(created="2020-01-01T00:00:00Z", purpose=f"x{sep}y"), encoding="utf-8")
+    assert not lock_utils.is_expired(area)
+
+
+@pytest.mark.parametrize("sep", BREAKS)
+def test_a_separator_keeps_an_existing_claim(tmp_path, sep):
+    bundles, _ = team._parse_claim_bundles([f"[bob] EDITING order=000001 | src{sep}# note"], "file_claims", tmp_path)
+    assert [(b.agent, b.resources) for b in bundles] == [("bob", ("src",))]
+
+
+def test_a_byte_order_mark_does_not_hide_the_first_field(tmp_path):
+    lock = tmp_path / "LOCK.area.txt"
+    lock.write_text("removable_by: user\n" + body(), encoding="utf-8-sig")
+    assert lock_utils.is_user_lock(lock)
+
+
+def test_lock_create_refuses_surrogates(tmp_path):
+    with pytest.raises(SystemExit) as error:
+        lock_create.main([str(tmp_path), "--no-contest", "--purpose", "a\ud800b"])
+    assert error.value.code
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_release_moment_out_of_range_keeps_the_lock(tmp_path):
+    lock = tmp_path / "LOCK.until.a.txt"
+    lock.write_text(body(not_before="0001-01-01T00:00:00+14:00"), encoding="utf-8")
+    assert not lock_utils.is_expired(lock)
+    lock_push_guard.until_lock_expired(lock)  # must not raise
+
+
 # --- sibling worktrees -----------------------------------------------------
 
 @pytest.fixture
@@ -173,7 +218,34 @@ def test_unreadable_worktree_list_keeps_the_lock(clone, monkeypatch):
     main, mine = clone
     (main / "LOCK.o.txt").write_text(body(paths_version=1, protected_paths=".worktrees/other"), encoding="utf-8")
     monkeypatch.setattr(lock_utils, "_read_git", lambda *a: (_ for _ in ()).throw(OSError("no git")))
-    assert lock_utils.main_clone_locks(main, mine.parent / "repo")
+    assert lock_utils.main_clone_locks(main, mine.parent / "repo", mine)
+
+
+def test_a_worktree_with_a_folder_of_the_same_name_stays_bound(clone, capsys):
+    main, mine = clone
+    (main / "LOCK.o.txt").write_text(body(paths_version=1, protected_paths=".worktrees/other/src"), encoding="utf-8")
+    (mine / ".worktrees" / "other" / "src").mkdir(parents=True)
+    assert states(mine, capsys) == (1, True, True)
+
+
+def test_an_ordinary_clone_in_place_of_a_worktree_still_binds(clone, capsys):
+    main, mine = clone
+    (main / "LOCK.o.txt").write_text(body(paths_version=1, protected_paths=".worktrees/other"), encoding="utf-8")
+    foreign = mine.parent / "foreign.git"
+    git(mine.parent, "init", "-q", "--bare", str(foreign))
+    (main / ".worktrees" / "other" / ".git").unlink()  # hidden on Windows: cannot be overwritten
+    (main / ".worktrees" / "other" / ".git").write_text(f"gitdir: {foreign}\n", encoding="utf-8")
+    assert lock_utils._linked_worktrees_below(main) == []
+    assert lock_utils.main_clone_locks(main, main, mine)
+
+
+def test_a_failing_second_lookup_keeps_the_lock(clone, monkeypatch):
+    main, mine = clone
+    (main / "LOCK.o.txt").write_text(body(paths_version=1, protected_paths=".worktrees/other"), encoding="utf-8")
+    others = lock_utils._linked_worktrees_below(main)
+    monkeypatch.setattr(lock_utils, "_linked_worktrees_below", lambda *_: others)
+    monkeypatch.setattr(lock_utils.os.path, "lexists", lambda *_: (_ for _ in ()).throw(PermissionError("denied")))
+    assert lock_utils.main_clone_locks(main, main, mine)
 
 
 # --- long Windows paths ----------------------------------------------------
@@ -253,6 +325,16 @@ def test_extended_path_forms():
         assert lock_utils.extended_path(same) is same
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows path forms")
+def test_extended_path_keeps_what_windows_would_resolve():
+    long = "x" * 250
+    assert str(lock_utils.extended_path(Path(f"C:/a/../{long}"))) == "\\\\?\\C:\\" + long
+    assert str(lock_utils.extended_path(Path(f"C:/a./{long}"))) == "\\\\?\\C:\\a\\" + long
+    device = Path("\\\\.\\C:\\" + long)
+    assert lock_utils.extended_path(device) is device
+    assert str(lock_utils.extended_path(Path("C:/" + "\U0001f512" * 130))).startswith("\\\\?\\")
+
+
 # --- no_mirror in a pointer ------------------------------------------------
 
 ORIGIN = "https://github.com/acme/tool.git"
@@ -300,3 +382,14 @@ def test_pointer_path_alone_does_not_free_another_repository(tmp_path):
     twins, status = pointer_status(tmp_path, {"repo_id": "acme/tool", "clone_path": str(clone)},
                                    "https://github.com/other/thing.git", "renamed")
     assert status in ("index-unmapped", "index-unresolved")
+
+
+def test_a_name_cached_by_an_older_version_does_not_free_a_clone(tmp_path):
+    clone = tmp_path / "repos" / "tool"
+    clone.mkdir(parents=True)
+    git(clone, "init", "-q")
+    config = {"clone_roots": [str(tmp_path / "repos")], "index_path": str(tmp_path / "index.json")}
+    index = lock_utils.build_twin_index([], config)
+    Path(config["index_path"]).write_text(json.dumps({**index, "no_mirror": ["tool"]}), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(clone.resolve(), config)[1] == "index-unmapped"
+    assert lock_utils.twin_dirs_for_path(clone.resolve(), {**config, "no_mirror": ["tool"]}) == ([], "ok")

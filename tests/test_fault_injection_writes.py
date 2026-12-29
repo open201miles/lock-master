@@ -113,8 +113,9 @@ def test_create_interrupted_write_leaves_no_lock(tmp_path, monkeypatch, error):
 
 
 def test_create_unencodable_purpose_leaves_no_lock(tmp_path):
-    with pytest.raises(UnicodeEncodeError):
+    with pytest.raises(SystemExit) as error:
         _create(tmp_path, "--purpose", "broken " + chr(0xD800))
+    assert error.value.code
     assert not (tmp_path / "LOCK.txt").exists()
 
 

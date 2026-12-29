@@ -102,6 +102,10 @@ class ClaimBundle:
     resources: tuple[str, ...]
 
 
+# What str.splitlines() splits at besides CR and LF, as in lock_utils.OTHER_LINE_ENDS.
+_OTHER_LINE_ENDS = re.compile(r"[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
 def _lock_lines(text: str) -> list[str]:
     """Only CR and LF end a line, as in lock_utils.lock_lines."""
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -453,7 +457,8 @@ def _parse_claim_bundles(
     entry_indices: set[int] = set()
 
     for index, raw_line in enumerate(lines):
-        stripped = raw_line.strip()
+        # Text after another line separator is no claim of its own and does not invalidate this one.
+        stripped = _OTHER_LINE_ENDS.split(raw_line.strip(), maxsplit=1)[0].strip()
         if not stripped or stripped.startswith("#"):
             continue
         explicit = _EXPLICIT_CLAIM_RE.fullmatch(stripped)

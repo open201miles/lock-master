@@ -989,7 +989,7 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
         projection = lock_utils.worktree_main_target(target)
         main_root, main_target = projection if projection is not None else (None, None)
         hits = lock_utils.active_locks_in_ancestry(target, now)
-        main_hits = lock_utils.main_clone_locks(*projection, now) if projection is not None else []
+        main_hits = lock_utils.main_clone_locks(*projection, target, now) if projection is not None else []
     except lock_utils.GitPathResolutionError as exc:
         if as_json:
             print(json.dumps({"checked": str(target), "error": "git-worktree-unresolved",

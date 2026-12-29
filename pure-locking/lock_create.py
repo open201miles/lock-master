@@ -19,7 +19,6 @@ Zero dependencies (Python 3.10+). See LOCK-SYSTEM.md for the semantics.
 from __future__ import annotations
 
 import argparse
-import re
 
 import contextlib
 import contested

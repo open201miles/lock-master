@@ -43,11 +43,15 @@ LOCK_GLOBS = ("LOCK.user*.txt", "LOCK.until*.txt")
 UNTIL_RE = re.compile(r"^LOCK\.until(\.|$)", re.IGNORECASE)
 
 
+# Zeilentrenner von str.splitlines() ausser CR und LF, wie lock_utils.OTHER_LINE_ENDS.
+OTHER_LINE_ENDS = re.compile(r"[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
 def _parse_lock_text(text: str) -> dict[str, str]:
-    """Exakt wie lock_utils._parse_lock_text: letzte Zeile gewinnt."""
+    """Exakt wie lock_utils._parse_lock_text: letzte Zeile gewinnt, Text nach anderen Trennern entfaellt."""
     data: dict[str, str] = {}
     for line in re.split(r"\r\n|\r|\n", text):
-        stripped = line.strip()
+        stripped = OTHER_LINE_ENDS.split(line.strip().lstrip("\ufeff").strip(), maxsplit=1)[0].strip()
         if not stripped or stripped.startswith("#"):
             continue
         if ":" not in stripped:
@@ -104,6 +108,8 @@ def until_lock_expired(lock: Path) -> bool:
         text = lock.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
+    if OTHER_LINE_ENDS.search(text):
+        return False  # nicht eindeutig lesbar: weiter sperren
     data = _parse_lock_text(text)
     raw = data.get("not_before")
     if not raw:
@@ -116,7 +122,10 @@ def until_lock_expired(lock: Path) -> bool:
         except ValueError:
             continue
         if parsed.tzinfo is not None:
-            parsed = parsed.astimezone().replace(tzinfo=None)
+            try:
+                parsed = parsed.astimezone().replace(tzinfo=None)
+            except (OSError, OverflowError, ValueError):
+                return False
         moment_reached = datetime.now() >= parsed
         break
     if not moment_reached:
