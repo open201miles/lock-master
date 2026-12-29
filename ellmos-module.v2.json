@@ -6,7 +6,7 @@
   "description_i18n": {"de": "Dateisperren für mehrere Agenten ohne Abhängigkeiten: exklusive und Team-Sperren (LOCK-Dateien) mit Bereichen, Ablauf, Aufräumen und Übersicht; arbeitet auch in Cloud-Ordnern.", "en": "Zero-dependency file locks for multiple agents: exclusive and team locks (LOCK files) with scopes, expiry, stale cleanup and an overview cache; works in cloud-synced folders."},
   "category": "control",
   "kind": "protocol",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "status": "active",
   "visibility": "public",
   "languages": ["de", "en", "es", "ja", "ru", "zh"],
