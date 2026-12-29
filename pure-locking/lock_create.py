@@ -19,7 +19,6 @@ Zero dependencies (Python 3.10+). See LOCK-SYSTEM.md for the semantics.
 from __future__ import annotations
 
 import argparse
-import re
 
 import contextlib
 import contested
@@ -30,7 +29,7 @@ import sys
 import time
 from pathlib import Path
 
-from lock_utils import created_utc_iso, is_lock_file, lock_fence, new_fence
+from lock_utils import FIELD_BREAKS, created_utc_iso, is_lock_file, lock_fence, new_fence
 
 _SCOPE_OK = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
 
@@ -45,12 +44,14 @@ def check_owner(owner: str) -> str:
 
 
 def check_purpose(purpose: str | None) -> str | None:
-    """Validate purpose field: free text, but refuses CR/LF and control characters."""
-    if purpose is None:
-        return None
-    if any(c in "\r\n" or ord(c) < 32 or ord(c) == 127 for c in purpose):
-        raise ValueError(f"invalid purpose {purpose!r}: contains control characters or newlines")
-    return purpose
+    """Validate purpose field: free text, but refuses line separators and control characters."""
+    return _check_line(purpose, "purpose")
+
+
+def _check_line(value: str | None, what: str) -> str | None:
+    if value is not None and FIELD_BREAKS.search(value):
+        raise ValueError(f"invalid {what} {value!r}: contains control characters or newlines")
+    return value
 
 
 def _check_segment(value: str, what: str) -> str:
@@ -117,6 +118,8 @@ def build_lock_body(args: argparse.Namespace, scope_label: str) -> str:
         lines.append("paths_version: 1")
         lines.append(f"protected_paths: {'|'.join(args.paths)}")
 
+    for line in lines:
+        _check_line(line, "lock field")
     body = "\n".join(lines) + "\n"
 
     if args.team:
@@ -236,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
         if (not value or value.startswith("/") or ":" in value or "|" in value
                 or any(part in ("", ".", "..") or part != part.strip()
                        for part in value.split("/"))
-                or re.search(r"[\r\n\x00]", value)):
+                or FIELD_BREAKS.search(value)):
             parser.error(f"--path must be a relative path within project_dir: {raw!r}")
         try:
             (root / value).resolve().relative_to(root)
@@ -255,6 +258,8 @@ def main(argv: list[str] | None = None) -> int:
         args.owner = f"lock_create/{args.host}"
     try:
         args.owner = check_owner(args.owner)
+        for what in ("host", "expires", "release_condition"):
+            _check_line(getattr(args, what), what.replace("_", " "))
     except ValueError as exc:
         parser.error(str(exc))
 

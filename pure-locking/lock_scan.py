@@ -285,11 +285,12 @@ def _descendant_locks(target: Path, now: datetime, limit: int | None = None,
             return DescendantResult(hits, False, "walk-timeout")
         current = pending.pop()
         try:
-            if _is_directory_redirect(current):
+            real = lock_utils.extended_path(current)
+            if _is_directory_redirect(real):
                 return DescendantResult(hits, False, "directory-redirect")
             parent_name = _dir_basename(current)
             children = []
-            with os.scandir(current) as it:
+            with os.scandir(real) as it:
                 for entry in it:
                     if (entry.name.casefold() in CHECK_DIR_EXCLUDED_DESCENDANT_DIRS
                             or _is_excluded_child_dir(parent_name, entry.name)):
@@ -301,9 +302,9 @@ def _descendant_locks(target: Path, now: datetime, limit: int | None = None,
                         redirect = _is_redirect_stat(info)
                         if not redirect and not stat.S_ISDIR(info.st_mode):
                             continue
-                        child_path = Path(entry.path)
+                        child_path = current / entry.name
                         if redirect:
-                            if (_verified_regular_file_link(child_path)
+                            if (_verified_regular_file_link(lock_utils.extended_path(child_path))
                                     or _redirect_stays_in_tree(child_path, root)):
                                 continue
                             return DescendantResult(hits, False, "directory-redirect")
@@ -476,7 +477,7 @@ def _walk(
         return
     parent_name = _dir_basename(current)
     try:
-        with os.scandir(current) as it:
+        with os.scandir(lock_utils.extended_path(current)) as it:
             child_dirs = []
             for entry in it:
                 name_low = entry.name.casefold()
@@ -488,7 +489,7 @@ def _walk(
                     continue
                 try:
                     if entry.is_dir():
-                        child_dirs.append(Path(entry.path))
+                        child_dirs.append(current / entry.name)
                 except OSError:
                     continue
     except OSError:
@@ -988,7 +989,7 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
         projection = lock_utils.worktree_main_target(target)
         main_root, main_target = projection if projection is not None else (None, None)
         hits = lock_utils.active_locks_in_ancestry(target, now)
-        main_hits = lock_utils.active_locks_in_ancestry(main_target, now) if main_target is not None else []
+        main_hits = lock_utils.main_clone_locks(*projection, target, now) if projection is not None else []
     except lock_utils.GitPathResolutionError as exc:
         if as_json:
             print(json.dumps({"checked": str(target), "error": "git-worktree-unresolved",

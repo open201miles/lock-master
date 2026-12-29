@@ -37,7 +37,7 @@ def check_project_status(project_dir: Path, now: datetime | None = None) -> list
                   for name, scope, legacy in lock_utils.active_locks(project_dir, now=now)]
     else:
         active = lock_utils.active_locks_in_ancestry(project_dir.resolve(), now)
-        active.extend(lock_utils.active_locks_in_ancestry(projection[1], now))
+        active.extend(lock_utils.main_clone_locks(*projection, project_dir, now))
     out = []
     for name, scope, is_legacy, source_dir in dict.fromkeys(active):
         lock_path = source_dir / name

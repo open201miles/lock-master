@@ -37,6 +37,8 @@ def _now_iso() -> str:
 
 
 def _lock_body(owner: str, created: str, host: str, reason: str) -> str:
+    owner, created, host, reason = (lock_utils.FIELD_BREAKS.sub(" ", value or "")
+                                    for value in (owner, created, host, reason))
     return (
         "# LOCK.txt — zentrale Sofortsperrung (bulk)\n"
         f"owner: {owner}\n"
