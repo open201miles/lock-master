@@ -50,6 +50,8 @@ After the update: update the plugin and every other copy of the reader, then reb
 
 ### Known limits
 
+- A checkout whose path contains `push` makes the guard take some commands for a possible push, so harmless ones
+  are refused while a foreign lock is held (also in 1.12.0).
 - A byte order mark no longer hides the first field of a lock. If that field is `operations` or `expires_after`, it now takes effect and can narrow or shorten a lock that was broader before.
 - A pointer's `remote: owner/name` is read as a GitHub repository, and SSH addresses with and without `ssh://` count as the same remote.
 - Hand-kept `no_mirror` entries in the configuration are still matched by name.
