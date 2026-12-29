@@ -18,6 +18,7 @@ import sys
 import tempfile
 
 import pytest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # The implementation lives under pure-locking/ in the repository and next to
@@ -540,6 +541,11 @@ def test_klon_ohne_spiegel_mit_und_ohne_deklaration():
         mirror_dir = tmp / "onedrive" / "mirrored-repo"
         for d in (unmapped_clone, declared_clone / "src", manifest_clone, mirrored_clone, mirror_dir):
             d.mkdir(parents=True, exist_ok=True)
+        # An inventory mark counts only for the repository it was made for.
+        origin = "https://github.example/org/manifest-no-mirror.git"
+        for d in (manifest_clone, mirrored_clone):
+            d.rmdir()
+            _git_clone_fixture(d, origin)
 
         (mirror_dir / lock_utils.REPO_POINTER_NAME).write_text(
             _pointer("mirrored-repo", mirrored_clone), encoding="utf-8")
@@ -549,9 +555,9 @@ def test_klon_ohne_spiegel_mit_und_ohne_deklaration():
         manifest_path.write_text(json.dumps({
             "schema": "repos-manifest-v1",
             "repos": [
-                {"name": "manifest-no-mirror", "path": str(manifest_clone), "no_mirror": True},
+                {"name": "manifest-no-mirror", "path": str(manifest_clone), "origin": origin, "no_mirror": True},
                 {"name": "unmapped-repo", "path": str(unmapped_clone)},
-                {"name": "mirrored-repo", "path": str(mirrored_clone), "no_mirror": True},
+                {"name": "mirrored-repo", "path": str(mirrored_clone), "origin": origin, "no_mirror": True},
             ],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -1117,7 +1123,9 @@ def test_old_native_no_mirror_index_needs_current_overlay_absence_evidence(tmp_p
     manifest.write_text(json.dumps(data), encoding="utf-8")
     cfg["no_mirror_manifests"] = [str(manifest)]
     index = _write_slot_index(mirror, cfg)
-    assert all(lock_utils._path_key(path) in index["no_mirror"] for path in (direct, alias, local))
+    marked = {mark["path"] for mark in index["no_mirror_inventory"]}
+    assert all(lock_utils._path_key(path) in marked for path in (direct, alias, standalone))
+    assert lock_utils._path_key(local) not in marked  # A local-path origin names no repository.
     for path in (direct, alias, standalone):
         assert lock_utils.twin_dirs_for_path(path, cfg) == ([], "ok")
 
@@ -1130,8 +1138,9 @@ def test_old_native_no_mirror_index_needs_current_overlay_absence_evidence(tmp_p
     manifest.write_text(json.dumps(data), encoding="utf-8")
     for selector in (cfg["slot_manifest_repo_ids"], [_OVERLAY_OK["repo_id"]]):
         selected = {**cfg, "slot_manifest_repo_ids": selector}
-        for path in (direct, alias, local):
+        for path in (direct, alias):
             assert lock_utils.twin_dirs_for_path(path, selected) == ([], "index-unresolved")
+        assert lock_utils.twin_dirs_for_path(local, selected) == ([], "index-unmapped")
     assert lock_utils.twin_dirs_for_path(standalone, cfg) == ([], "ok")
 
     standalone_row = data["repos"][-1]
@@ -1551,3 +1560,106 @@ def test_sha_source_clone_strict_overlays_non_windows_fails_closed_on_overlay(tm
     assert locator.strict_overlays is True
     assert lock_utils.twin_dirs_for_path(main_clone, unreadable_cfg) == ([], "index-unresolved")
     assert lock_utils.twin_dirs_for_path(source, unreadable_cfg) == ([], "index-unresolved")
+
+
+# Inventory no-mirror marks bind to the repository, not to a folder name.
+
+_MARKED = "https://github.example/org/tool.git"
+
+
+def _inventory_case(tmp_path, clone_origin, **entry):
+    """A clone `tool` here and an inventory mark made for `tool` on another host."""
+    repos_root = tmp_path / "repos"
+    clone = _git_clone_fixture(repos_root / "tool", clone_origin)
+    manifest = tmp_path / "repos.json"
+    row = {"name": "tool", "path": str(tmp_path / "other-host" / "tool"), "origin": _MARKED,
+           "no_mirror": True, **entry}
+    manifest.write_text(json.dumps({"schema": "repos-manifest-v1", "repos": [row]}), encoding="utf-8")
+    cfg = {"clone_roots": [str(repos_root)], "index_path": str(tmp_path / "TWIN-INDEX.json"),
+           "no_mirror_manifests": [str(manifest)]}
+    return clone, cfg
+
+
+def _status(clone, cfg):
+    index = lock_utils.build_twin_index([], cfg)
+    Path(cfg["index_path"]).write_text(json.dumps(index), encoding="utf-8")
+    return lock_utils.twin_dirs_for_path(clone, cfg)[1]
+
+
+@pytest.mark.parametrize("origin", [_MARKED, "git@github.example:org/tool.git",
+                                    "ssh://git@GitHub.Example/org/tool"])
+def test_inventory_mark_frees_a_clone_of_the_same_repository(tmp_path, origin):
+    assert _status(*_inventory_case(tmp_path, origin)) == "ok"
+
+
+@pytest.mark.parametrize("origin", ["https://github.example/other/tool.git",
+                                    "https://elsewhere.example/org/tool.git",
+                                    "https://github.example/org/Tool.git",
+                                    "C:/some/local/tool"])
+def test_inventory_mark_of_another_repository_stays_undetermined(tmp_path, origin):
+    assert _status(*_inventory_case(tmp_path, origin)) == "index-unmapped"
+
+
+@pytest.mark.parametrize("entry", [{"origin": None}, {"origin": 7}, {"origin": "not a remote"}])
+def test_inventory_mark_without_a_remote_origin_stays_undetermined(tmp_path, entry):
+    assert _status(*_inventory_case(tmp_path, _MARKED, **entry)) == "index-unmapped"
+
+
+def test_inventory_path_mark_needs_the_origin_too(tmp_path):
+    same_path = str(tmp_path / "repos" / "tool")
+    clone, cfg = _inventory_case(tmp_path, "https://github.example/other/tool.git", path=same_path)
+    assert _status(clone, cfg) == "index-unmapped"
+
+
+def test_inventory_mark_does_not_free_a_folder_without_git(tmp_path):
+    _, cfg = _inventory_case(tmp_path, _MARKED)
+    plain = tmp_path / "other-root" / "tool"
+    plain.mkdir(parents=True)
+    cfg["clone_roots"] = [str(plain.parent)]
+    assert _status(plain, cfg) == "index-unmapped"
+
+
+@pytest.mark.parametrize("age_days, expected", [(0, "ok"), (13, "ok"), (15, "index-unmapped"),
+                                                (-3, "index-unmapped")])
+def test_inventory_mark_with_evidence_expires(tmp_path, age_days, expected):
+    checked = (datetime.now(timezone.utc) - timedelta(days=age_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert _status(*_inventory_case(tmp_path, _MARKED, no_mirror_evidence={"checked_utc": checked})) == expected
+
+
+@pytest.mark.parametrize("evidence", [None, "yesterday", {}, {"checked_utc": "soon"},
+                                      {"checked_utc": "2026-01-01T00:00:00"}])
+def test_inventory_mark_with_undated_evidence_stays_undetermined(tmp_path, evidence):
+    assert _status(*_inventory_case(tmp_path, _MARKED, no_mirror_evidence=evidence)) == "index-unmapped"
+
+
+def test_evidence_also_expires_in_an_index_that_was_not_rebuilt(tmp_path):
+    clone, cfg = _inventory_case(tmp_path, _MARKED)
+    index = lock_utils.build_twin_index([], cfg)
+    index["no_mirror_inventory"][0]["checked_utc"] = "2020-01-01T00:00:00Z"
+    Path(cfg["index_path"]).write_text(json.dumps(index), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(clone, cfg) == ([], "index-unmapped")
+
+
+@pytest.mark.parametrize("marks", ["x", [1], [{"name": "tool"}], [{"origin": "a/b", "path": 3}]])
+def test_broken_inventory_marks_in_the_index_are_unresolved(tmp_path, marks):
+    clone, cfg = _inventory_case(tmp_path, _MARKED)
+    index = lock_utils.build_twin_index([], cfg)
+    index["no_mirror_inventory"] = marks
+    Path(cfg["index_path"]).write_text(json.dumps(index), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(clone, cfg) == ([], "index-unresolved")
+
+
+@pytest.mark.parametrize("content", ['{"repos": 7}', '{"repos": true}', '{"repos": "x"}', "[1]", "{",
+                                     '{"repos": [1, {"name": 2, "path": 3, "no_mirror": true}]}'])
+def test_broken_inventory_does_not_stop_the_index_build(tmp_path, content):
+    clone, cfg = _inventory_case(tmp_path, _MARKED)
+    broken = tmp_path / "broken.json"
+    broken.write_text(content, encoding="utf-8")
+    cfg["no_mirror_manifests"].insert(0, str(broken))
+    assert _status(clone, cfg) == "ok"
+
+
+def test_hand_kept_no_mirror_names_stay_name_based(tmp_path):
+    clone, cfg = _inventory_case(tmp_path, "https://github.example/other/tool.git")
+    cfg["no_mirror"] = ["tool"]
+    assert _status(clone, cfg) == "ok"

@@ -7,6 +7,13 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed: an inventory `no_mirror` mark no longer frees a same-named clone of another repository
+
+- Marks from `no_mirror_manifests` were indexed as bare folder names and paths. Inventories are shared between hosts, so a clone of a different repository with that name or path was reported free and a lock on its mirror could be missed. A mark now counts only for a Git clone with the same normalised `origin`; entries without a remote origin and local-path clones stay undetermined; a linked worktree follows its main clone.
+- Marks carrying `no_mirror_evidence` expire 14 days after `checked_utc`; undated evidence counts as none. Hand-kept `no_mirror` entries are unchanged.
+- An inventory whose `repos` is not a list no longer aborts the index build with a `TypeError`.
+- The index stores these marks as `no_mirror_inventory`. Rebuild it (`lock_scan.py --write-cache`) for the change to take full effect; older readers treat such clones as undetermined.
+
 ## [1.12.0] - 2026-12-29
 
 ### `permissions_guard`: more ways to enter a folder, fewer false alarms (T-20261228-544645696)

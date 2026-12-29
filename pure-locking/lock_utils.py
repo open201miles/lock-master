@@ -2028,6 +2028,7 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
             or not all(valid_map(index.get(key)) for key in (
                 "by_repo_name", "by_clone_path", "unreadable_pointers_by_dirname"))
             or not valid_str_list(index.get("no_mirror"))
+            or not _valid_inventory_marks(index.get("no_mirror_inventory", []))
             or not valid_str_list(twin_config.get("no_mirror"))):
         return [], "index-unresolved"
 
@@ -2042,6 +2043,7 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
 
     explicit_paths, explicit_names = no_mirror_keys(twin_config.get("no_mirror"))
     cached_paths, cached_names = no_mirror_keys(index.get("no_mirror"))
+    inventory_marks = index.get("no_mirror_inventory", [])
 
     # Walk UP to the clone root, not just the given directory. A lock at the
     # repository root binds everything below it, so asking about
@@ -2076,7 +2078,8 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
             children = {_path_key(child) for child in ancestors[:depth]}
             no_mirror = (twin_config.get("no_mirror") or []) + (index.get("no_mirror") or [])
             if (any(by_path.get(key) for key in children)
-                    or any(_path_key(Path(item.strip())) in children for item in no_mirror)):
+                    or any(_path_key(Path(item.strip())) in children for item in no_mirror)
+                    or any(mark.get("path") in children for mark in inventory_marks)):
                 return [], "index-unresolved"
         git_root = ancestor
         break
@@ -2120,7 +2123,8 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
             ancestor_key = _path_key(ancestor)
             root_name = ancestor.name.lower() if ancestor.parent in clone_roots else ""
             explicitly_standalone = ancestor_key in explicit_paths or root_name in explicit_names
-            if explicitly_standalone or ancestor_key in cached_paths or root_name in cached_names:
+            if (explicitly_standalone or ancestor_key in cached_paths or root_name in cached_names
+                    or _inventory_confirms_no_mirror(inventory_marks, ancestor, bool(root_name))):
                 if "slot_manifests" in twin_config:
                     if not explicitly_standalone and not locator.confirms_slot_no_mirror(lookup_ancestor):
                         return [], "index-unresolved"
@@ -2199,58 +2203,117 @@ def _expand_manifest_path(raw: str, host: str) -> Path:
 
 
 def collect_declared_no_mirror(twin_config: dict | None) -> list[str]:
-    """Collect explicit no-mirror declarations from `twin_config` (`no_mirror`
-    entries and `no_mirror_manifests` such as `.SYNC/<slot>/repos.json` entries
-    carrying `"no_mirror": true` or `"mirror_mode": "no-mirror"`)."""
+    """The hand-kept `twin_resolution.no_mirror` entries (bare names or paths).
+
+    Inventory marks are not part of this list: see `collect_inventory_no_mirror`."""
     if not isinstance(twin_config, dict):
         return []
     host = twin_index_host() or "unknown-host"
     out: list[str] = []
-
-    def add(val: object) -> None:
-        if isinstance(val, str) and val.strip():
-            s = val.strip()
-            if s not in out:
-                out.append(s)
-
     raw_list = twin_config.get("no_mirror")
     if isinstance(raw_list, list):
         for item in raw_list:
             if isinstance(item, str) and item.strip():
-                expanded = _expand_manifest_path(item.strip(), host)
+                value = item.strip()
                 if "/" in item or "\\" in item or ":" in item:
-                    add(_path_key(expanded))
-                else:
-                    add(item.strip())
+                    value = _path_key(_expand_manifest_path(value, host))
+                if value not in out:
+                    out.append(value)
+    return out
 
+
+# A mark that carries `no_mirror_evidence` was produced by a search on a given day. A copy can
+# appear later, so it counts only this long; marks without evidence are set by hand and stay.
+NO_MIRROR_EVIDENCE_MAX_AGE = timedelta(days=14)
+
+
+def _evidence_is_current(checked_utc: object) -> bool:
+    if not isinstance(checked_utc, str):
+        return False
+    try:
+        checked = datetime.fromisoformat(checked_utc.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if checked.tzinfo is None:
+        return False
+    age = datetime.now(timezone.utc) - checked
+    return -timedelta(days=1) <= age <= NO_MIRROR_EVIDENCE_MAX_AGE
+
+
+def collect_inventory_no_mirror(twin_config: dict | None) -> list[dict]:
+    """No-mirror marks of the `no_mirror_manifests` inventories (`.SYNC/<slot>/repos.json`).
+
+    Inventories are shared between hosts, where one folder name or path can hold different
+    repositories. Each mark therefore keeps the `origin` it was made for; an entry without a
+    recognised remote origin yields no mark. A broken inventory or entry yields no mark either."""
+    if not isinstance(twin_config, dict):
+        return []
     manifests = twin_config.get("no_mirror_manifests")
-    if isinstance(manifests, list):
-        for raw_manifest in manifests:
-            if not isinstance(raw_manifest, str) or not raw_manifest.strip():
+    if not isinstance(manifests, list):
+        return []
+    host = twin_index_host() or "unknown-host"
+    out: list[dict] = []
+    for raw_manifest in manifests:
+        if not isinstance(raw_manifest, str) or not raw_manifest.strip():
+            continue
+        try:
+            data = json.loads(_expand_manifest_path(raw_manifest.strip(), host).read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            continue
+        repos = data.get("repos") if isinstance(data, dict) else None
+        if not isinstance(repos, list):
+            continue
+        for entry in repos:
+            if not isinstance(entry, dict):
                 continue
-            mpath = _expand_manifest_path(raw_manifest.strip(), host)
-            try:
-                data = json.loads(mpath.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(data, dict):
-                continue
-            for entry in data.get("repos") or []:
-                if not isinstance(entry, dict):
-                    continue
-                is_no_mirror = (
-                    entry.get("no_mirror") is True
+            if not (entry.get("no_mirror") is True
                     or entry.get("mirror") is False
                     or str(entry.get("mirror_mode") or "").strip().lower()
-                    in ("no-mirror", "no_mirror", "none")
-                )
-                if not is_no_mirror:
+                    in ("no-mirror", "no_mirror", "none")):
+                continue
+            origin = _remote_identity(entry.get("origin"))
+            if origin is None:
+                continue
+            mark = {"name": None, "path": None, "origin": "/".join(origin)}
+            if "no_mirror_evidence" in entry:
+                evidence = entry["no_mirror_evidence"]
+                checked = evidence.get("checked_utc") if isinstance(evidence, dict) else None
+                if not _evidence_is_current(checked):
                     continue
-                if isinstance(entry.get("path"), str) and entry["path"].strip():
-                    add(_path_key(_expand_manifest_path(entry["path"].strip(), host)))
-                if isinstance(entry.get("name"), str) and entry["name"].strip():
-                    add(entry["name"].strip())
+                mark["checked_utc"] = checked
+            if isinstance(entry.get("name"), str) and entry["name"].strip():
+                mark["name"] = entry["name"].strip()
+            if isinstance(entry.get("path"), str) and entry["path"].strip():
+                try:
+                    mark["path"] = _path_key(_expand_manifest_path(entry["path"].strip(), host))
+                except (RuntimeError, ValueError):
+                    pass
+            if (mark["name"] or mark["path"]) and mark not in out:
+                out.append(mark)
     return out
+
+
+def _valid_inventory_marks(value: object) -> bool:
+    return (isinstance(value, list) and all(
+        isinstance(mark, dict) and isinstance(mark.get("origin"), str)
+        and all(mark.get(key) is None or isinstance(mark[key], str) for key in ("name", "path", "checked_utc"))
+        for mark in value))
+
+
+def _inventory_confirms_no_mirror(marks: list[dict], clone: Path, by_name: bool) -> bool:
+    """True if a current inventory mark fits this clone's path (or folder name) AND its real origin."""
+    key = _path_key(clone)
+    name = clone.name.lower() if by_name else None
+    origins = {mark["origin"] for mark in marks
+               if (mark.get("path") == key or (name and (mark.get("name") or "").lower() == name))
+               and (mark.get("checked_utc") is None or _evidence_is_current(mark["checked_utc"]))}
+    if not origins:
+        return False
+    try:
+        origin = _physical_clone_origin(clone)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return False
+    return origin is not None and "/".join(origin) in origins
 
 
 def build_twin_index(directories, twin_config: dict | None = None) -> dict:
@@ -2370,4 +2433,7 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
     }
     if no_mirror:
         result["no_mirror"] = no_mirror
+    inventory_marks = collect_inventory_no_mirror(twin_config)
+    if inventory_marks:
+        result["no_mirror_inventory"] = inventory_marks
     return result

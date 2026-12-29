@@ -895,6 +895,16 @@ remains undetermined unless it carries an explicit **no-mirror declaration**
 `twin_resolution.no_mirror_manifests` such as `.SYNC/<slot>/repos.json` entries
 with `"no_mirror": true` / `"mirror_mode": "no-mirror"`, or a `REPO.pointer.json`
 with `"no_mirror": true`); for a host with no mirrors at all, omit `twin_resolution`.
+An inventory mark is bound to the repository: inventories are shared between hosts, so it
+counts only for a Git clone whose folder name or path matches **and** whose real `origin`
+is the entry's `origin` (HTTPS and SSH spellings of one repository are equal). Entries
+without a remote origin and local-path clones stay undetermined; a linked worktree follows
+its main clone. A mark with
+`no_mirror_evidence` counts for 14 days from its `checked_utc` (no readable date: not at
+all); marks without evidence and hand-kept `twin_resolution.no_mirror` entries do not expire,
+and the latter stay name-based. Inventory marks are stored in the index as
+`no_mirror_inventory`; an index built before this change keeps the bare names until it is
+rebuilt, and a reader older than this change treats inventory-marked clones as undetermined.
 A clone of a repository that a mirror carries additively gets that mirror as its twin
 without a hand entry: the mirror's `REPO.pointer.json` lists it in `overlays[]`
 (`repo_id`), and `lock_scan.py --write-cache` indexes the repository name from there. An
