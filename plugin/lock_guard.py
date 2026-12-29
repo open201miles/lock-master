@@ -1496,6 +1496,8 @@ def decide(lock_path: Path, op: str, prefixes: list[str], host: str, session: Se
     'block' also covers a shared-owner lock whose fence moved since this session first relied on it
     (session.lost carries the reason); without a session the owner prefix alone decides, as before."""
     data = lu.parse_lock_file(lock_path)
+    if data.ambiguous:  # the text the reader dropped may hold `removable_by: user`, even in the session's own lock
+        return "block"
     if lu.is_user_lock(lock_path, data) or lu.is_until_lock(lock_path, data):
         return "block"
     ops = {o.lower() for o in lu.locked_operations(lock_path)}
@@ -1601,7 +1603,9 @@ def clean(value, limit: int = 120) -> str:
 def describe(lock_path: Path) -> str:
     data = lu.parse_lock_file(lock_path)
     return (f"{clean(lock_path, 300)} (owner: {clean(data.get('owner', '?'))}, host: {clean(data.get('host', '?'))}, "
-            f"purpose: {clean(data.get('purpose', '?'))})")
+            f"purpose: {clean(data.get('purpose', '?'))})"
+            + (" [unclear fields: contains a line separator other than CR or LF; its holder has to rewrite it]"
+               if data.ambiguous else ""))
 
 
 class LeaseStoreUnavailable(Exception):

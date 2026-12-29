@@ -57,6 +57,24 @@ def test_free_text_cannot_add_fields(tmp_path, sep):
     assert lock_push_guard._parse_lock_text(lock.read_text(encoding="utf-8"))["owner"] == "holder@HOST"
 
 
+@pytest.mark.parametrize("field", ["removable_by: user", "type: user", "type: condition", "owner: LOCK.user", "x"])
+@pytest.mark.parametrize("sep", BREAKS)
+def test_unclear_lock_holds_off_its_own_owner(tmp_path, monkeypatch, sep, field):
+    monkeypatch.syspath_prepend(str(ROOT / "plugin"))
+    import lock_guard
+
+    lock = tmp_path / "LOCK.txt"
+    lock.write_text(body(owner="claude-code@HOST", operations="push", purpose=f"freeze{sep}{field}"), encoding="utf-8")
+    for op in ("edit", "push"):
+        assert lock_guard.decide(lock, op, ["claude-code@host"], "HOST") == "block"
+    assert "unclear fields" in lock_guard.describe(lock)
+    assert lock_utils.is_protected_lock(lock) and not lock_utils.is_prunable(lock)
+    lock.write_text(body(owner="claude-code@HOST", purpose="freeze"), encoding="utf-8")
+    assert lock_guard.decide(lock, "edit", ["claude-code@host"], "HOST") == "own"
+    assert "unclear fields" not in lock_guard.describe(lock)
+    assert not lock_utils.is_protected_lock(lock)
+
+
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
 def test_ordinary_line_ends_still_separate_fields(tmp_path, newline):
     text = body(scope="area").replace("\n", newline)
