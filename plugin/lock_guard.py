@@ -2093,9 +2093,10 @@ def _worktrees(top: Path, until: float) -> list[tuple[Path, list[str], str]] | N
     return found
 
 
-def _push_branches(top: Path, remote: str, targets: list[tuple], until: float) -> set[str] | None:
-    """The branch names on the remote the targets of a push may update; None when git did not answer or the config
-    may map them to others."""
+def _push_branches(top: Path, remote: str, rest: list[str], targets: list[tuple], until: float) -> set[str] | None:
+    """The branch names on the remote the targets of a push may update, with "*" (no branch name) for every local
+    branch: `--all`/`--branches`, or push.default=matching without a refspec. None when git did not answer or the
+    config may map them to others."""
     code, config = _git(top, "config", "--get-regexp", r"^(push\.default|remote\..*\.push|branch\..*\.merge)$", until=until)
     if code not in (0, 1):
         return None
@@ -2104,6 +2105,10 @@ def _push_branches(top: Path, remote: str, targets: list[tuple], until: float) -
     follows = any(k == "push.default" and v.lower() in ("upstream", "tracking") for k, v in pairs)
     mapped = any(k.lower() == f"remote.{remote}.push".lower() for k, _v in pairs)
     names = set()
+    default = [v.lower() for k, v in pairs if k.lower() == "push.default"][-1:]  # the last value wins
+    matching = default == ["matching"] and "--tags" not in rest and any(d == "HEAD@{push}" for d, _t, _f in targets)
+    if matching or any(PUSH_REF_SETS.get(w) == "--branches" for w in rest):
+        names.add("*")
     for dst, _tip, _forced in targets:
         name = dst.removeprefix("refs/").removeprefix("heads/")
         if dst in ("HEAD", "@", "HEAD@{push}"):
@@ -2136,7 +2141,7 @@ def other_worktree_denial(top: Path, rest: list[str] | None, sess: Session, unti
         return None
     refs = _push_refs(top, rest, until, several=True)
     main = (lu.worktree_main_dir(top) or top).resolve()
-    touched = None if refs is None else _touched_worktrees(top, main, refs, others, until)
+    touched = None if refs is None else _touched_worktrees(top, main, rest, refs, others, until)
     known = touched is not None
     for folder in touched if known else [folder for folder, _tips, _b in others if main in folder.resolve().parents]:
         if time.monotonic() > until:
@@ -2151,10 +2156,11 @@ def other_worktree_denial(top: Path, rest: list[str] | None, sess: Session, unti
     return None
 
 
-def _touched_worktrees(top: Path, main: Path, refs: tuple, others: list[tuple], until: float) -> list[Path] | None:
+def _touched_worktrees(top: Path, main: Path, rest: list[str], refs: tuple, others: list[tuple],
+                       until: float) -> list[Path] | None:
     """The other worktrees whose branch or unpublished commits a push takes along; None when git did not say."""
     remote, tips, targets = refs
-    names = _push_branches(top, remote, targets, until)
+    names = _push_branches(top, remote, rest, targets, until)
     code, base = _git(main, "rev-parse", "--verify", "-q", "HEAD", until=until)
     known = ["--not", f"--remotes={remote}", *([base.strip()] if code == 0 else [])]
     heads = sorted({tip for _folder, own, _branch in others for tip in own})
@@ -2162,6 +2168,8 @@ def _touched_worktrees(top: Path, main: Path, refs: tuple, others: list[tuple], 
     every, theirs = _git(top, "rev-list", *heads, *known, until=until) if heads else (0, "")
     if names is None or code == -1 or new or every:
         return None
+    if "*" in names:  # every local branch goes, with or without commits of its own
+        names |= {branch for _folder, _own, branch in others if branch}
     shared, touched = set(pushed.split()) & set(theirs.split()), []  # empty as a rule: one call answers for all
     for folder, own, branch in others:
         if branch not in names and shared and own:
