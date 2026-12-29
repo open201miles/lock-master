@@ -1864,6 +1864,32 @@ def pushed_paths(top: Path, rest: list[str] | None, until: float | None = None) 
     default fetch refspec maps the targets and no remote.*.push or push.default=upstream remaps them. A refspec
     without a source (`:branch`) deletes a branch, like `--delete`, and `remote.*.mirror` mirrors: what that undoes is
     not read, so None. `until`: see _git."""
+    refs = _push_refs(top, rest, until)
+    if refs is None:
+        return None
+    remote, tips, targets = refs
+    code, names = _git(top, "log", "--format=", "--name-only", "-m", "--no-renames", "-z", *tips, "--not", "--remotes",
+                       until=until)
+    if code:
+        return None
+    paths = set(names.split("\0"))
+    for dst, tip, force in targets:
+        base = _remote_tracking(top, remote, dst, until)
+        if base == "" and dst == "HEAD@{push}" and not force:  # F2: no upstream, yet push.autoSetupRemote (or
+            base = _remote_tracking(top, remote, "HEAD", until)  # push.default=current) pushes to the same name
+        if base is None or (not base and force):
+            return None  # git did not answer, or a forced push overwrites a value this clone does not know
+        if base:
+            code, names = _git(top, "diff", "--name-only", "--no-renames", "-z", base, tip, until=until)
+            if code:
+                return None
+            paths.update(names.split("\0"))
+    return {n.strip("\n").replace("\\", "/") for n in paths if n.strip("\n")}
+
+
+def _push_refs(top: Path, rest: list[str] | None, until: float | None) -> tuple[str, list[str], list[tuple]] | None:
+    """(remote, tips, targets) of a push as pushed_paths models it: `tips` are what `git log` starts from, `targets`
+    (destination as written, tip, forced). None when the words do not say it."""
     if rest is None:
         return None
     forced = any(PUSH_FORCE.fullmatch(w) for w in rest)
@@ -1914,24 +1940,7 @@ def pushed_paths(top: Path, rest: list[str] | None, until: float | None = None) 
         targets.append(("HEAD@{push}", "HEAD", forced))  # ponytail: a plain matching push keeps L5 for other branches
     if sets and forced:
         return None  # a moved tag or a rewound branch among them: their old values are not read (lease included)
-    tips += sets
-    code, names = _git(top, "log", "--format=", "--name-only", "-m", "--no-renames", "-z", *tips, "--not", "--remotes",
-                       until=until)
-    if code:
-        return None
-    paths = set(names.split("\0"))
-    for dst, tip, force in targets:
-        base = _remote_tracking(top, remote, dst, until)
-        if base == "" and dst == "HEAD@{push}" and not force:  # F2: no upstream, yet push.autoSetupRemote (or
-            base = _remote_tracking(top, remote, "HEAD", until)  # push.default=current) pushes to the same name
-        if base is None or (not base and force):
-            return None  # git did not answer, or a forced push overwrites a value this clone does not know
-        if base:
-            code, names = _git(top, "diff", "--name-only", "--no-renames", "-z", base, tip, until=until)
-            if code:
-                return None
-            paths.update(names.split("\0"))
-    return {n.strip("\n").replace("\\", "/") for n in paths if n.strip("\n")}
+    return remote, tips + sets, targets
 
 
 def _remote_tracking(top: Path, remote: str, dst: str, until: float | None) -> str | None:
@@ -2040,6 +2049,89 @@ def below_root_denial(top: Path, rest: list[str] | None, sess: Session, prefixes
     return None
 
 
+def _worktrees(top: Path, until: float) -> list[tuple[Path, str, str]] | None:
+    """(folder, checked-out commit, branch or '') of the repository's other existing worktrees; None when git did not
+    answer."""
+    code, listed = _git(top, "worktree", "list", "--porcelain", "-z", until=until)
+    if code:
+        return None
+    found = []
+    for record in listed.split("\0\0"):
+        fields = dict(f.partition(" ")[::2] for f in record.strip("\0").split("\0") if f)
+        folder = Path(fields.get("worktree") or top)
+        if "HEAD" in fields and "prunable" not in fields and folder.resolve() != top.resolve():
+            found.append((folder, fields["HEAD"], fields.get("branch", "").removeprefix("refs/heads/")))
+    return found
+
+
+def _push_branches(top: Path, remote: str, targets: list[tuple], until: float) -> set[str] | None:
+    """The branch names on the remote the targets of a push may update; None when git did not answer."""
+    names = set()
+    for dst, _tip, _forced in targets:
+        if dst not in ("HEAD", "@", "HEAD@{push}"):
+            names.add(dst.removeprefix("refs/").removeprefix("heads/"))
+            continue
+        code, own = _git(top, "symbolic-ref", "-q", "--short", "HEAD", until=until)
+        ref = _remote_tracking(top, remote, dst, until)
+        if code == -1 or ref is None:
+            return None
+        names |= {own.strip(), ref.removeprefix(f"refs/remotes/{remote}/")}
+        if dst == "HEAD@{push}" and own.strip():  # an upstream this clone has not fetched yet
+            code, merge = _git(top, "config", "--get", f"branch.{own.strip()}.merge", until=until)
+            if code == -1:
+                return None
+            names.add(merge.strip().removeprefix("refs/heads/"))
+    return names - {""}
+
+
+def other_worktree_denial(top: Path, rest: list[str] | None, sess: Session, until: float) -> str | None:
+    """Deny reason when the push publishes the work of another worktree that a foreign lock covers: its branch is a
+    target, or commits of it that are neither on the remote nor in the main clone's HEAD go along. A lock limited to
+    that worktree does not bind this one (lu.main_clone_locks), so nothing else stops `git push origin <its branch>`
+    from here. Only worktrees the push touches are asked for locks; when the push cannot be read, all those inside the
+    main clone are, the range the walk of below_root_denial has."""
+    others = _worktrees(top, until)
+    if others == []:
+        return None
+    refs, touched, unread = _push_refs(top, rest, until), [], others is None
+    main = (lu.worktree_main_dir(top) or top).resolve()
+    if refs is None:
+        touched = [folder for folder, _head, _branch in others or [] if main in folder.resolve().parents]
+    elif others:
+        remote, tips, targets = refs
+        names = _push_branches(top, remote, targets, until)
+        code, base = _git(main, "rev-parse", "--verify", "-q", "HEAD", until=until)
+        known = ["--not", "--remotes", *([base.strip()] if code == 0 else [])]
+        new, pushed = _git(top, "rev-list", *tips, *known, until=until)
+        every, theirs = _git(top, "rev-list", *sorted({head for _f, head, _b in others}), *known, until=until)
+        unread = names is None or code == -1 or new != 0 or every != 0
+        commits = set(pushed.split()) & set(theirs.split())  # empty as a rule: then one call answers for all of them
+        for folder, head, branch in others if not unread else []:
+            if branch not in names and commits:
+                code, own = _git(top, "rev-list", head, *known, until=until)
+                unread = unread or code != 0
+                if commits.isdisjoint(own.split()):
+                    continue
+            elif branch not in names:
+                continue
+            touched.append(folder)
+    late = (f"lock-master: it could not be read in time which branches this push from {top} publishes and whether "
+            "their worktrees are locked, so it is not allowed. Push one branch as a command of its own, e.g. "
+            "`git push origin <branch>`.")
+    if unread:
+        return late
+    for folder in touched:
+        if time.monotonic() > until:
+            return late
+        hits = blocking_locks("push", folder, sess) if lu.extended_path(folder).is_dir() else []
+        if hits:
+            what = ("it could not be read which branches this push publishes; push one branch as a command of its own, "
+                    "e.g. `git push origin <branch>`" if refs is None else "this push publishes work of that worktree")
+            return (f"lock-master: a foreign active lock covers the worktree {folder}, and {what}. Do not work around "
+                    "it; coordinate with the holder or the user. " + " | ".join(describe(h) for h in hits))
+    return None
+
+
 def pretooluse(payload: dict) -> dict | None:
     sess, prefixes, host, notes = Session(payload), owner_prefixes(), my_host(), []
     until = time.monotonic() + PUSH_CHECK_SECONDS  # the push check's git calls and walk end before the hook is killed
@@ -2090,7 +2182,8 @@ def pretooluse(payload: dict) -> dict | None:
                            + "); otherwise another session took the area.")
             return deny(reason)
         if top is not None:  # a push: locks below the root count when the push publishes what they cover
-            reason = below_root_denial(top, rest, sess, prefixes, host, until)
+            reason = (below_root_denial(top, rest, sess, prefixes, host, until)
+                      or other_worktree_denial(top, rest, sess, until))
             if reason:
                 return deny(reason)
         if op != "edit":
