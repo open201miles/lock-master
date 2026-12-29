@@ -380,8 +380,15 @@ def is_protected_lock(target: str | Path, data: dict[str, str] | None = None) ->
     condition lock never expires by time; an until lock DOES expire, at the
     moment stated in its 'not_before' field — but its file still survives,
     because the human decision and the evidence obligation in
-    'release_condition' outlive the deadline. See is_expired."""
+    'release_condition' outlive the deadline. See is_expired.
+
+    A lock with ambiguous fields (see LockFields) is protected as well: the
+    dropped text may be what makes it a user or condition lock."""
     name = target.name if isinstance(target, Path) else Path(target).name
+    if data is None and isinstance(target, Path):
+        data = parse_lock_file(target)
+    if getattr(data, "ambiguous", False):
+        return True
     return (is_user_lock(target, data=data) or is_condition_lock(target, data=data)
             or is_until_lock(target, data=data) or is_ambiguous_lock(name))
 
@@ -416,7 +423,8 @@ def is_lock_file(name: str) -> bool:
 
 class LockFields(dict):
     """Fields of a lock file. `ambiguous`: the text contains a line separator other than CR and LF, so
-    readers can disagree about its fields. Such a lock is never narrowed and never expires by itself."""
+    readers can disagree about its fields. Such a lock is never narrowed, never expires by itself, is
+    protected from cleanup and holds off its own owner too."""
 
     ambiguous = False
 
