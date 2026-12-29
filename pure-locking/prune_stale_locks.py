@@ -115,7 +115,7 @@ def prune(config: dict, dry_run: bool = False, webhook_url: str | None = None) -
                       f"(age {age_h:.1f}h, expires_after {expires}, source {source})")
             else:
                 try:
-                    lock_path.unlink()
+                    lock_utils.extended_path(lock_path).unlink()
                     print(f"[removed] {lock_path} "
                           f"(age {age_h:.1f}h, expires_after {expires}, source {source})")
                     removed_paths.append(str(lock_path))

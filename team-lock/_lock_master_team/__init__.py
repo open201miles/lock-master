@@ -102,6 +102,12 @@ class ClaimBundle:
     resources: tuple[str, ...]
 
 
+def _lock_lines(text: str) -> list[str]:
+    """Only CR and LF end a line, as in lock_utils.lock_lines."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return lines[:-1] if not lines[-1] else lines
+
+
 def _validate_text(value: str, name: str, *, max_length: int = 512, forbidden: str = "") -> str:
     if not isinstance(value, str):
         raise ValueError(f"{name} muss Text sein")
@@ -110,7 +116,7 @@ def _validate_text(value: str, name: str, *, max_length: int = 512, forbidden: s
         raise ValueError(f"{name} darf nicht leer sein")
     if len(value) > max_length:
         raise ValueError(f"{name} ist zu lang (maximal {max_length} Zeichen)")
-    if re.search(r"[\x00-\x1f\x7f]", value):
+    if re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", value):
         raise ValueError(f"Ungültige Steuerzeichen in {name}")
     if any(char in value for char in forbidden):
         raise ValueError(f"Ungültiges Trennzeichen in {name}")
@@ -363,7 +369,7 @@ def _team_host_from_name(lock_name: str) -> str:
 
 def _validate_header(content: str, lock_name: str, *, strict_fields: bool) -> None:
     """Validate header syntax and the filename-authoritative Team-Lock host."""
-    lines = content.splitlines()
+    lines = _lock_lines(content)
     marker_positions = [
         index
         for index, line in enumerate(lines)
@@ -385,7 +391,7 @@ def _validate_header(content: str, lock_name: str, *, strict_fields: bool) -> No
             raise TeamLockFormatError(f"Unbekanntes Team-Lock-Headerfeld: {key}")
         if key in fields:
             raise TeamLockFormatError(f"Doppeltes Team-Lock-Headerfeld: {key}")
-        if re.search(r"[\x00-\x1f\x7f]", value):
+        if re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", value):
             raise TeamLockFormatError(f"Ungültige Steuerzeichen im Headerfeld {key}")
         fields[key] = value.strip()
 
@@ -403,7 +409,7 @@ def _validate_header(content: str, lock_name: str, *, strict_fields: bool) -> No
 
 
 def _ensure_sections(content: str, lock_name: str) -> str:
-    lines = content.splitlines()
+    lines = _lock_lines(content)
     markers = set(_SECTION_MARKERS.values())
     marker_count = sum(1 for line in lines if line.strip() in markers)
     if marker_count == 0:
@@ -755,7 +761,7 @@ def update_team_lock(
         try:
             original = lock_path.read_text(encoding="utf-8")
             content = _ensure_sections(original, lock_path.name)
-            lines = content.splitlines()
+            lines = _lock_lines(content)
             layout = _section_layout(lines)
             start, end = layout[section_type]
             section_lines = lines[start:end]

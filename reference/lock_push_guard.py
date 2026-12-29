@@ -46,7 +46,7 @@ UNTIL_RE = re.compile(r"^LOCK\.until(\.|$)", re.IGNORECASE)
 def _parse_lock_text(text: str) -> dict[str, str]:
     """Exakt wie lock_utils._parse_lock_text: letzte Zeile gewinnt."""
     data: dict[str, str] = {}
-    for line in text.splitlines():
+    for line in re.split(r"\r\n|\r|\n", text):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue

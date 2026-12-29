@@ -98,7 +98,7 @@ def resources_of(args: dict) -> list[str]:
 
 
 def board_state(lock_path: Path, messages: int = 10) -> dict:
-    lines = lock_path.read_text(encoding="utf-8").splitlines()
+    lines = lu.lock_lines(lock_path.read_text(encoding="utf-8"))
     if "# FILE-CLAIMS:" not in (line.strip() for line in lines):
         return {"lock": lock_path.name, "present": [], "file_claims": [], "tool_claims": [], "messages": [],
                 "note": "this team lock has no board sections yet; the first write adds them"}

@@ -203,6 +203,16 @@ def is_team_lock(name: str) -> bool:
     return m.group(1).lower().startswith("team.")
 
 
+def extended_path(path: Path) -> Path:
+    """`path` for file access: beyond the classic limit, Windows needs the `\\\\?\\` form.
+
+    Without it a lock with a long path looks like a missing file, and thus like no lock."""
+    text = str(path)
+    if os.name != "nt" or len(text) < 240 or not path.is_absolute() or text.startswith("\\\\?\\"):
+        return path
+    return Path("\\\\?\\UNC" + text[1:] if text.startswith("\\\\") else "\\\\?\\" + text)
+
+
 def is_user_lock(target: str | Path, data: dict[str, str] | None = None) -> bool:
     """Return True for LOCK.user(.<scope>).txt — a user-owned full lock.
 
@@ -230,7 +240,7 @@ def is_user_lock(target: str | Path, data: dict[str, str] | None = None) -> bool
             p = Path(target)
             if p.is_file():
                 lock_file = p
-        if lock_file is not None and lock_file.is_file():
+        if lock_file is not None and extended_path(lock_file).is_file():
             data = parse_lock_file(lock_file)
 
     if data is not None:
@@ -418,13 +428,27 @@ def normalize_lock_fields(data: dict[str, str]) -> dict[str, str]:
     return result
 
 
+# Characters a lock field must not contain: controls and everything str.splitlines()
+# treats as a line end (U+0085, U+2028, U+2029 included).
+FIELD_BREAKS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def lock_lines(text: str) -> list[str]:
+    """Lines of a lock file: only CR and LF end a line.
+
+    str.splitlines() also splits at U+2028, U+0085, form feed and others, so free text
+    in one field could add fields of its own."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return lines[:-1] if not lines[-1] else lines
+
+
 def _parse_lock_text(text: str) -> dict[str, str]:
     """The parser behind parse_lock_file, on text that was already read.
 
     Last value wins on duplicate keys. The push guard mirrors this; a regex
     taking the FIRST match made the two disagree about the same file."""
     data: dict[str, str] = {}
-    for line in text.splitlines():
+    for line in lock_lines(text):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -450,7 +474,7 @@ def parse_lock_file(lock_path: Path) -> dict[str, str]:
     caller that must not treat a read failure as "no fields" reads the text
     itself and hands it to _parse_lock_text (see fence_status)."""
     try:
-        text = lock_path.read_text(encoding="utf-8", errors="replace")
+        text = extended_path(lock_path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return {}
     return _parse_lock_text(text)
@@ -569,7 +593,7 @@ def lock_created_and_expiry(lock_path: Path,
     if created is not None:
         return created, expires, "header"
     try:
-        mtime = datetime.fromtimestamp(lock_path.stat().st_mtime, timezone.utc)
+        mtime = datetime.fromtimestamp(extended_path(lock_path).stat().st_mtime, timezone.utc)
     except FileNotFoundError:
         raise
     except OSError:
@@ -785,7 +809,7 @@ def fence_status(lock_path: Path, my_fence: int | None,
     # which the expiry path would have turned into a 24h default and thus
     # into a POSITIVE ownership claim built out of a failure.
     try:
-        data = _parse_lock_text(lock_path.read_text(encoding="utf-8", errors="replace"))
+        data = _parse_lock_text(extended_path(lock_path).read_text(encoding="utf-8", errors="replace"))
     except OSError as exc:
         return FENCE_LOST, f"lock file is gone or unreadable: {lock_path.name} ({exc.__class__.__name__})"
 
@@ -822,7 +846,7 @@ def find_lock_files(project_dir: Path, include_legacy: bool = True):
     # objects for non-lock entries and avoids Windows Python 3.10/3.11
     # literal-glob casing artifacts.
     try:
-        with os.scandir(project_dir) as it:
+        with os.scandir(extended_path(Path(project_dir))) as it:
             for entry in it:
                 name = entry.name
                 is_legacy_name = include_legacy and name in LEGACY_LOCK_NAMES
@@ -906,7 +930,7 @@ def parse_team_lock_sections(raw_content: str) -> dict | None:
 
     current_section: str | None = None
 
-    for line in raw_content.splitlines():
+    for line in lock_lines(raw_content):
         stripped = line.strip()
         if not stripped:
             continue
@@ -1107,7 +1131,7 @@ def protected_relative_paths(lock_path: Path) -> list[Path] | None:
     broad effect. Malformed metadata also fails closed.
     """
     try:
-        text = lock_path.read_text(encoding="utf-8")
+        text = extended_path(lock_path).read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return None
     data = _parse_lock_text(text)
@@ -1120,7 +1144,7 @@ def protected_relative_paths(lock_path: Path) -> list[Path] | None:
     # Require the writer's unambiguous one-space field prefix and no spaces
     # around the path separator; any other spelling remains a broad lock.
     versions, fields = [], []
-    for line in text.splitlines():
+    for line in lock_lines(text):
         name, _, value = line.partition(":")
         key = name.strip().lower()
         if key == "paths_version":
@@ -1188,6 +1212,49 @@ def active_locks_in_ancestry(target: Path, now: datetime | None = None):
             for hit in active_locks_affecting_target(ancestor, target, now)]
 
 
+def _linked_worktrees_below(main_dir: Path) -> list[Path]:
+    """Existing linked worktrees registered in `main_dir` that lie inside it; [] when Git cannot say."""
+    try:
+        inventory = _read_git(main_dir, "worktree", "list", "--porcelain", "-z")
+        if inventory.returncode != 0:
+            return []
+        found = []
+        for record in inventory.stdout.split(b"\x00\x00"):
+            first, *fields = record.split(b"\x00")
+            if (not first.startswith(b"worktree ")
+                    or any(field.split(b" ", 1)[0] == b"prunable" for field in fields)):
+                continue
+            top = Path(os.fsdecode(first[len(b"worktree "):]))
+            if (top.is_absolute() and main_dir in top.parents
+                    and (top / ".git").is_file() and top.resolve() == top):
+                found.append(top)
+        return found
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return []
+
+
+def main_clone_locks(main_dir: Path, main_target: Path, now: datetime | None = None):
+    """Locks of the main clone that bind the matching path of a linked worktree.
+
+    A lock limited to other linked worktrees kept inside the main clone
+    (`protected_paths: .worktrees/other`) does not: those folders have no
+    counterpart in this worktree. Anything unclear keeps the lock."""
+    hits = active_locks_in_ancestry(main_target, now)
+    others = None
+    kept = []
+    for hit in hits:
+        name, _scope, legacy, source_dir = hit
+        paths = None if legacy else protected_relative_paths(source_dir / name)
+        if paths:
+            if others is None:
+                others = [top for top in _linked_worktrees_below(main_dir) if main_target in top.parents]
+            areas = [(source_dir / path).resolve() for path in paths]
+            if all(any(area == top or top in area.parents for top in others) for area in areas):
+                continue
+        kept.append(hit)
+    return kept
+
+
 def active_locks_for_path(path: Path, now: datetime | None = None):
     """Worktree-aware lock check for one directory -- the stage-1
     check ("OBSERVE") before starting work at exactly this location.
@@ -1204,7 +1271,7 @@ def active_locks_for_path(path: Path, now: datetime | None = None):
     out = active_locks_in_ancestry(path, now)
     projection = worktree_main_target(path)
     if projection is not None:
-        out.extend(active_locks_in_ancestry(projection[1], now))
+        out.extend(main_clone_locks(*projection, now))
     return out
 
 
@@ -2316,6 +2383,24 @@ def _inventory_confirms_no_mirror(marks: list[dict], clone: Path, by_name: bool)
     return origin is not None and "/".join(origin) in origins
 
 
+def _pointer_origin(pointer: dict) -> str | None:
+    """The one remote a pointer names, written like an inventory origin; None if absent or contradictory.
+
+    A bare `owner/name` is read as a GitHub repository."""
+    origins = set()
+    for field in _REPO_ID_FIELDS:
+        value = (pointer.get(field) or "").strip()
+        if not value:
+            continue
+        identity = _remote_identity(value)
+        if identity is None and value.count("/") == 1 and _valid_slot_repo_id(value):
+            identity = ("github.com", value)
+        if identity is None:
+            return None
+        origins.add("/".join(identity))
+    return origins.pop() if len(origins) == 1 else None
+
+
 def build_twin_index(directories, twin_config: dict | None = None) -> dict:
     """Collect every REPO.pointer.json in `directories` into an index
     repo_name -> [twin directories], plus explicit `no_mirror` declarations.
@@ -2331,6 +2416,7 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
     by_clone_path: dict[str, list[str]] = {}
     unreadable: dict[str, list[str]] = {}
     no_mirror: list[str] = collect_declared_no_mirror(twin_config)
+    pointer_marks: list[dict] = []
 
     clone_roots = []
     if isinstance(twin_config, dict):
@@ -2373,12 +2459,12 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
             continue
         pointer = read_repo_pointer(d)
         if pointer is not None and _pointer_is_no_mirror(pointer):
+            # Like an inventory mark: a folder name or path alone may belong to another repository.
             clone = locator.resolve(pointer)
-            if clone is not None:
-                add_no_mirror(_path_key(clone))
-            name = _pointer_repo_name(pointer)
-            if name:
-                add_no_mirror(name)
+            origin = _pointer_origin(pointer)
+            if origin is not None:
+                pointer_marks.append({"name": _pointer_repo_name(pointer), "origin": origin,
+                                      "path": _path_key(clone) if clone is not None else None})
             add_no_mirror(_path_key(d))
             continue
         # The clone folder on disk may be named differently from repo_name
@@ -2434,6 +2520,7 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
     if no_mirror:
         result["no_mirror"] = no_mirror
     inventory_marks = collect_inventory_no_mirror(twin_config)
+    inventory_marks += [mark for mark in pointer_marks if mark not in inventory_marks]
     if inventory_marks:
         result["no_mirror_inventory"] = inventory_marks
     return result

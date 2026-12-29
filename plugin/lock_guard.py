@@ -192,7 +192,7 @@ PUSH_OPS = {"push", "git-push", "publish", "all", "*"}
 UNRESOLVED = Path("<unresolved>")
 ASSIGNING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*:?=")  # the inside of ${X=v} / ${X:=v}
 SAFE_TOKEN = re.compile(r"^[A-Za-z0-9_./:\\@+,=-]+$")
-CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 SCP_URL = re.compile(r"^[\w.-]+@([^:/]+):(.+)$")  # git@github.com:owner/repo.git
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 BOARD_MESSAGES = 5
@@ -1569,7 +1569,7 @@ def foreign_claim(path: Path, locks: list, session: Session | None, prefixes: li
             rel = path.resolve().relative_to(lock_path.parent.resolve()).as_posix()
         except ValueError:
             continue
-        lines = lock_path.read_text(encoding="utf-8").splitlines()
+        lines = lu.lock_lines(lock_path.read_text(encoding="utf-8"))
         if "# FILE-CLAIMS:" not in (line.strip() for line in lines):
             continue  # a team lock without board sections has no claims
         start, end = team._section_layout(lines)["file_claims"]
@@ -2111,7 +2111,7 @@ def pretooluse(payload: dict) -> dict | None:
 def team_board(lock_path: Path) -> list[str]:
     """Presence entries and the latest messages of a team lock, quoted as untrusted data."""
     try:  # a broken board must never cost the lock list itself
-        lines = lock_path.read_text(encoding="utf-8").splitlines()
+        lines = lu.lock_lines(lock_path.read_text(encoding="utf-8"))
         layout = team._section_layout(lines)
     except (OSError, UnicodeDecodeError, team.TeamLockFormatError) as exc:
         return [f"  (team board unreadable: {clean(exc)})"]
@@ -2174,7 +2174,7 @@ def release_board_entries(payload: dict) -> list[str]:
             continue
         try:
             for section in ("file_claims", "tool_claims"):
-                lines = lock_path.read_text(encoding="utf-8").splitlines()
+                lines = lu.lock_lines(lock_path.read_text(encoding="utf-8"))
                 start, end = team._section_layout(lines)[section]
                 bundles, _ = team._parse_claim_bundles(lines[start:end], section, lock_path.parent)
                 for bundle in bundles:

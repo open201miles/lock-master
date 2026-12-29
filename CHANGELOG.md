@@ -7,6 +7,24 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed: free text in a lock can no longer add fields
+
+- Lock files were read with `str.splitlines()`, which also splits at U+2028, U+2029, U+0085 and some control characters. A `purpose` containing one of them could replace `owner` or `expires_after`. Only CR and LF end a line now, in the core, the team board, the plugin and the reference push guard.
+- `lock_create.py` refuses these characters and line breaks in every field; until now `--release-condition`, `--host` and `--expires` were written unchecked. `bulk_lock` replaces them with a space.
+
+### Fixed: a lock on one worktree no longer blocks its siblings
+
+- A lock in the main clone that is limited to another linked worktree below it (`protected_paths: .worktrees/other`) made every other worktree of that repository report "locked" when asked at its root, and stopped its pushes. Such a lock now binds only that worktree. The main clone itself, locks without paths, unreadable scopes and folders that are not registered worktrees are handled as before.
+
+### Fixed: long paths on Windows
+
+- A lock whose full path exceeds the classic 259 characters was treated as expired, so its folder was reported free. It is read now.
+- `--check-dir` stopped with `unreadable-directory` at the first folder beyond about 247 characters. These folders are now searched as well, also by the system-wide scan and `prune_stale_locks.py`, which used to skip them silently.
+
+### Fixed: `no_mirror` in a `REPO.pointer.json` is bound to the repository
+
+- As for inventories (below), the mark counts only for a clone whose `origin` is the remote named in the pointer. A pointer without a recognisable remote no longer frees a clone.
+
 ### Fixed: an inventory `no_mirror` mark no longer frees a same-named clone of another repository
 
 - Marks from `no_mirror_manifests` were indexed as bare folder names and paths. Inventories are shared between hosts, so a clone of a different repository with that name or path was reported free and a lock on its mirror could be missed. A mark now counts only for a Git clone with the same normalised `origin`; entries without a remote origin and local-path clones stay undetermined; a linked worktree follows its main clone.
