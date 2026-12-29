@@ -22,6 +22,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 - A lock whose full path exceeds the classic 259 characters was treated as expired, so its folder was reported free. It is read now.
 - `--check-dir` stopped with `unreadable-directory` at the first folder beyond about 247 characters. These folders are now searched as well, also by the system-wide scan and `prune_stale_locks.py`, which used to skip them silently.
+- `--check-dir` on a folder that is itself beyond the limit said it does not exist (exit code 2). It now reports UNDETERMINED with `target-path-too-long` (exit code 1) and asks for a parent folder.
 
 ### Fixed: `no_mirror` in a `REPO.pointer.json` is bound to the repository
 

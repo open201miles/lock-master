@@ -278,6 +278,18 @@ def test_locks_in_long_paths_are_found(deep, capsys, level, name):
     assert [row["path"] for row in result["locks"]] == [lock.removeprefix("\\\\?\\")]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="only Windows limits the path length")
+def test_a_long_target_is_undetermined_instead_of_missing(deep, capsys):
+    root, levels = deep
+    target = Path(levels[-1].removeprefix("\\\\?\\"))
+    if target.exists():
+        pytest.skip("this Windows has long paths enabled")
+    code, result = check(target, capsys)
+    assert (code, result["error"], result["descendants_complete"]) == (1, "target-path-too-long", False)
+    code, result = check(target / "missing", capsys)
+    assert (code, result["error"]) == (2, "target-not-found")
+
+
 def test_expired_lock_in_a_long_path_is_not_active(deep, capsys):
     root, levels = deep
     with open(os.path.join(levels[-1], "LOCK.txt"), "w", encoding="utf-8") as handle:
