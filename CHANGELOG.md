@@ -17,6 +17,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed: a lock on one worktree no longer blocks its siblings
 
 - A lock in the main clone that is limited to another linked worktree below it (`protected_paths: .worktrees/other`) made every other worktree of that repository report "locked" when asked at its root, and stopped its pushes. Such a lock now binds only that worktree, unless the asking worktree has a folder of the same name itself. The main clone itself, locks without paths, unreadable scopes and folders that are not registered worktrees are handled as before.
+- The plugin still stops a sibling from pushing that worktree's work: a push is denied when a foreign lock covers another worktree and the push updates the branch checked out there, or takes along commits of it that are neither on the target remote nor in the main clone's `HEAD`. This also holds for a lock file inside the other worktree. A push whose branches cannot be read (`git commit ... && git push`, `--mirror`, a deletion) is denied while a foreign lock covers any worktree inside the main clone; push one branch as a command of its own.
 
 ### Fixed: long paths on Windows
 
