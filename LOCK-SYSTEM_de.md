@@ -839,7 +839,17 @@ ausdrückliche **Kein-Spiegel-Deklaration** (`no_mirror` in `TWIN-INDEX.<HOST>.j
 gefüllt aus `twin_resolution.no_mirror`, `twin_resolution.no_mirror_manifests`
 wie `.SYNC/<slot>/repos.json` mit `"no_mirror": true` / `"mirror_mode": "no-mirror"`,
 oder `REPO.pointer.json` mit `"no_mirror": true`) vorliegt; Hosts ganz ohne Spiegel
-lassen `twin_resolution` weg. Der Index ist eine Momentaufnahme deklarierter
+lassen `twin_resolution` weg. Eine Marke aus einem Inventar ist an das Repository gebunden:
+Inventare werden zwischen Hosts geteilt, deshalb gilt sie nur für einen Git-Klon, dessen
+Ordnername oder Pfad passt **und** dessen echte `origin` der `origin` des Eintrags entspricht
+(HTTPS- und SSH-Schreibweise desselben Repositorys sind gleich). Einträge ohne Remote-Origin
+und Klone mit lokalem Pfad als Origin bleiben unbestimmt; ein verknüpfter Worktree folgt
+seinem Hauptklon. Eine Marke mit
+`no_mirror_evidence` gilt 14 Tage ab `checked_utc` (ohne lesbares Datum gar nicht); Marken
+ohne Beleg und handgepflegte Einträge in `twin_resolution.no_mirror` verfallen nicht, letztere
+gelten weiter nach Namen. Inventarmarken stehen im Index als `no_mirror_inventory`; ein vor
+dieser Änderung gebauter Index behält die bloßen Namen bis zum Neubau, und ein älterer Leser
+behandelt so markierte Klone als unbestimmt. Der Index ist eine Momentaufnahme deklarierter
 Pointer, kein Beweis dafür, dass seit dem Scan kein neuer Spiegel entstanden ist.
 Nach Änderungen der Zuordnung auffrischen; ein bloßes Zeitlimit könnte die
 Abwesenheit eines neuen Spiegels nicht beweisen.
