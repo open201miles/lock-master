@@ -7,17 +7,24 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-29
+
+Fixes to how locks are read and pushes are checked. Several of them close cases in which a lock was missed, so some folders and clones that used to be reported free are now locked or undetermined.
+
+After the update: update the plugin and every other copy of the reader, then rebuild the twin index (`lock_scan.py --write-cache`).
+
 ### Fixed: free text in a lock can no longer add fields
 
 - Lock files were read with `str.splitlines()`, which also splits at U+2028, U+2029, U+0085 and some control characters. A `purpose` containing one of them could replace `owner` or `expires_after`. Only CR and LF end a line now, in the core, the team board, the plugin and the reference push guard. Text behind such a character is dropped.
 - A lock file that contains one of these characters is never weakened by it: it does not expire by itself, its `operations` and `protected_paths` do not narrow it, cleanup keeps it, and the plugin holds off its own owner too, because the text behind the separator may say `removable_by: user`. Its holder has to delete it and create a new one; if the hidden text makes it a user lock, only the user may.
 - A byte order mark no longer hides the first field, and a `not_before` outside the representable range keeps the lock instead of raising an error.
+- The plugin's message for such a lock says how to get rid of it: read the file; only the user removes a user lock, otherwise the holder deletes it and creates a new one.
 - `lock_create.py` refuses these characters, line breaks and lone surrogates in every field; until now `--release-condition`, `--host` and `--expires` were written unchecked. `bulk_lock` replaces them with a space.
 
 ### Fixed: a lock on one worktree no longer blocks its siblings
 
 - A lock in the main clone that is limited to another linked worktree below it (`protected_paths: .worktrees/other`) made every other worktree of that repository report "locked" when asked at its root, and stopped its pushes. Such a lock now binds only that worktree, unless the asking worktree has a folder of the same name itself. The main clone itself, locks without paths, unreadable scopes and folders that are not registered worktrees are handled as before.
-- The plugin still stops a sibling from pushing that worktree's work: a push is denied when a foreign lock covers another worktree and the push updates the branch checked out there, or takes along commits of it that are neither on the target remote nor in the main clone's `HEAD`. This also holds for a lock file inside the other worktree. A push whose branches cannot be read (`git commit ... && git push`, `--mirror`, a deletion) is denied while a foreign lock covers any worktree inside the main clone; push one branch as a command of its own.
+- The plugin still stops a sibling from pushing that worktree's work: a push is denied when a foreign lock covers another worktree and the push updates the branch checked out there, or takes along commits of it that are neither on the target remote nor in the main clone's `HEAD`. This also holds for a lock file inside the other worktree. A push whose branches cannot be read (`git commit ... && git push`, `--mirror`, a deletion) is denied while a foreign lock covers any worktree inside the main clone; push one branch as a command of its own. The same applies to `--dry-run`, a URL instead of a remote name and a `remote.*.push` mapping of a bare branch name. Unreadable pushes are also denied if git does not answer within the time limit.
 
 ### Fixed: long paths on Windows
 
@@ -28,6 +35,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed: `no_mirror` in a `REPO.pointer.json` is bound to the repository
 
 - As for inventories (below), the mark counts only for a clone whose `origin` is the remote named in the pointer. A pointer without a recognisable remote no longer frees a clone.
+- Bare names that an index built by an older version took from pointers no longer free a clone; names in the configuration still do.
 
 ### Fixed: an inventory `no_mirror` mark no longer frees a same-named clone of another repository
 
@@ -35,6 +43,21 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - Marks carrying `no_mirror_evidence` expire 14 days after `checked_utc`; undated evidence counts as none. Hand-kept `no_mirror` entries are unchanged.
 - An inventory whose `repos` is not a list no longer aborts the index build with a `TypeError`.
 - The index stores these marks as `no_mirror_inventory`. Rebuild it (`lock_scan.py --write-cache`) for the change to take full effect; older readers treat such clones as undetermined.
+
+### Documentation: security reports
+
+- `SECURITY.md`, the English and German READMEs and `THIRD_PARTY_LICENSES.md` named mailboxes that do not exist, so a report sent there would have been lost. Reports go through GitHub Private Vulnerability Reporting, with a detail-free issue as fallback. A test keeps undeliverable addresses out of these documents.
+
+### Known limits
+
+- A checkout whose path contains `push` makes the guard take some commands for a possible push, so harmless ones
+  are refused while a foreign lock is held (also in 1.12.0).
+- A byte order mark no longer hides the first field of a lock. If that field is `operations` or `expires_after`, it now takes effect and can narrow or shorten a lock that was broader before.
+- A pointer's `remote: owner/name` is read as a GitHub repository, and SSH addresses with and without `ssh://` count as the same remote.
+- Hand-kept `no_mirror` entries in the configuration are still matched by name.
+- Sibling push check: `git push --all` and `--branches` are only stopped by a locked worktree whose branch has commits that are neither on the target remote nor in the main clone's `HEAD`. A locked branch without such commits is still created or fast-forwarded on the remote, although the same push by name (`git push origin <branch>`) is denied.
+- Sibling push check: if the locked branch has an upstream of a different name, only the rule about its commits protects that remote branch, not its name. With `remote.<remote>.push` mapping a branch to another name, `git push <remote> refs/heads/<branch>` is read as going to the same name.
+- Sibling push check, cost: every detached worktree costs one git call (80 of them about 5 s per push). On Windows a readable push takes about 0.6 s with 25 worktrees, an unreadable one about 5 s.
 
 ## [1.12.0] - 2026-12-29
 
