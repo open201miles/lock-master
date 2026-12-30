@@ -191,6 +191,7 @@ def test_a_push_of_every_branch_updates_the_locked_one(level, cmd):
 def test_a_matching_push_updates_the_locked_branch(level, cmd):
     clone, _other, sib = level
     git(clone, "config", "push.default", "matching")
+    git(clone, "push", "-q", "origin", "other")  # matching only updates what the remote has
     assert denied(bash(cmd, sib))
 
 
@@ -220,6 +221,7 @@ def test_unpublished_work_under_a_detached_main_clone(level):
 def test_unpublished_work_under_a_local_branch_and_matching(level):
     clone, other, sib = level
     git(clone, "config", "push.default", "matching")
+    git(clone, "push", "-q", "origin", "other")
     git(clone, "checkout", "-q", "-b", "local-only")
     commit(clone, "secret.py")
     git(other, "merge", "-q", "--ff-only", "local-only")
