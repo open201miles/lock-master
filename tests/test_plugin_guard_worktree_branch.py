@@ -162,3 +162,109 @@ def test_config_that_maps_a_branch_to_another_name(trees):
     assert not denied(bash("git push origin sib", sib))
     git(sib, "config", "remote.origin.push", "refs/heads/sib:refs/heads/other")
     assert denied(bash("git push origin sib", sib))
+
+
+# A push can update a branch without naming it (--all, --branches, push.default=matching). The commit rule says
+# nothing when that branch holds no commit of its own, so its name has to count.
+
+
+@pytest.fixture
+def level(trees):
+    """Like `trees`, but the locked worktree's branch holds nothing beyond the main clone's HEAD."""
+    clone, other, sib = trees
+    git(other, "reset", "-q", "--hard", "main")
+    lock_other(clone)
+    return clone, other, sib
+
+
+EVERY = ["git push --all", "git push origin --all", "git push --all origin", "git push --branches origin",
+         "git push origin --branches", "git push --all --force", "git push --all --force-with-lease origin"]
+
+
+@pytest.mark.parametrize("cmd", EVERY)
+def test_a_push_of_every_branch_updates_the_locked_one(level, cmd):
+    _clone, _other, sib = level
+    assert denied(bash(cmd, sib))
+
+
+@pytest.mark.parametrize("cmd", ["git push", "git push origin", "git push -f", "git -c push.default=matching push"])
+def test_a_matching_push_updates_the_locked_branch(level, cmd):
+    clone, _other, sib = level
+    git(clone, "config", "push.default", "matching")
+    assert denied(bash(cmd, sib))
+
+
+@pytest.mark.parametrize("cmd", ["git push origin :", "git push origin +:", "git push origin refs/heads/*:refs/heads/*",
+                                 "git push --mirror origin", "git -c push.default=matching push"])
+def test_other_ways_to_push_every_branch_stay_denied(level, cmd):
+    _clone, _other, sib = level
+    assert denied(bash(cmd, sib))
+
+
+@pytest.mark.parametrize("value", [":", "+:", "refs/heads/*:refs/heads/*", "refs/heads/sib:refs/heads/other"])
+def test_configured_refspecs_that_reach_the_locked_branch(level, value):
+    clone, _other, sib = level
+    git(clone, "config", "remote.origin.push", value)
+    assert denied(bash("git push", sib))
+
+
+def test_unpublished_work_under_a_detached_main_clone(level):
+    clone, other, sib = level
+    git(clone, "checkout", "-q", "--detach")
+    commit(clone, "secret.py")
+    git(other, "merge", "-q", "--ff-only", subprocess.check_output(
+        ["git", "-C", str(clone), "rev-parse", "HEAD"], text=True).strip())
+    assert denied(bash("git push origin --all", sib))
+
+
+def test_unpublished_work_under_a_local_branch_and_matching(level):
+    clone, other, sib = level
+    git(clone, "config", "push.default", "matching")
+    git(clone, "checkout", "-q", "-b", "local-only")
+    commit(clone, "secret.py")
+    git(other, "merge", "-q", "--ff-only", "local-only")
+    assert denied(bash("git push", sib))
+
+
+@pytest.mark.parametrize("default", [None, "simple", "current", "matching"])
+@pytest.mark.parametrize("cmd", ["git push origin sib", "git push -u origin sib", "git push origin HEAD",
+                                 "git push origin --tags", "git push --tags"])
+def test_a_sibling_still_pushes_its_own_branch_by_name(level, default, cmd):
+    clone, _other, sib = level
+    if default:
+        git(clone, "config", "push.default", default)
+    assert not denied(bash(cmd, sib))
+
+
+@pytest.mark.parametrize("default", [None, "simple", "current"])
+def test_a_sibling_still_pushes_without_words(level, default):
+    clone, _other, sib = level
+    git(sib, "push", "-q", "-u", "origin", "sib")
+    if default:
+        git(clone, "config", "push.default", default)
+    assert not denied(bash("git push", sib))
+
+
+def test_the_last_push_default_wins(level):
+    clone, _other, sib = level
+    git(clone, "config", "--add", "push.default", "matching")
+    git(clone, "config", "--add", "push.default", "current")
+    assert not denied(bash("git push", sib))
+
+
+@pytest.mark.parametrize("cmd", ["git push --all origin", "git push"])
+def test_every_branch_without_a_foreign_lock_stays_allowed(trees, cmd):
+    clone, other, sib = trees
+    git(other, "reset", "-q", "--hard", "main")
+    git(clone, "config", "push.default", "matching")
+    assert not denied(bash(cmd, sib))
+    lock_other(clone, created="2020-01-01T00:00:00Z", expires_after="1h")
+    assert not denied(bash(cmd, sib))
+
+
+@pytest.mark.parametrize("key", ["push.autoSetupRemote", "push.followTags"])
+def test_an_unrelated_push_setting_does_not_make_the_branch_matching(level, key):
+    clone, _other, sib = level
+    git(sib, "push", "-q", "-u", "origin", "sib")
+    git(clone, "config", key, "true")
+    assert not denied(bash("git push", sib))
