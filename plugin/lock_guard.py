@@ -1824,6 +1824,7 @@ def deny(reason: str) -> dict:
 
 GIT_TIMEOUT = 10  # seconds for one git call that reads the repository
 SUBTREE_SCAN_SECONDS = 8.0  # the walk for locks below the repository root, all roots together
+REMOTE_TIMEOUT = 5.0  # seconds to ask a remote for its branches (push.default=matching)
 PUSH_CHECK_SECONDS = 14.0  # from the start of pretooluse: no git call or walk of the push check runs past it (the hook
 # itself is killed after 20 s, hooks.json); what is cut short is undetermined, so the push is denied
 PUSH_FLAGS = re.compile(r"-[ufqv]+|--(?:set-upstream|force|force-with-lease(?:=.*)?|force-if-includes|quiet|verbose|"
@@ -1937,8 +1938,9 @@ def _push_refs(top: Path, rest: list[str] | None, until: float | None,
     if not specs:  # with --tags/--all as well: what git adds of its own is assumed (more tips, never fewer)
         plus = any(k.endswith(".push") and v.startswith("+") for k, v in keys)
         forced = forced or plus
-        tips = ["HEAD"] if all(k == "push.default" and v in ("simple", "current", "upstream", "tracking")
-                               for k, v in keys) else ["--branches", "--tags"]
+        tips = ["--branches", "--tags"] if any(  # no other push.* setting (autoSetupRemote, followTags) adds a branch
+            k == f"remote.{remote}.push".lower() or
+            (k == "push.default" and v not in ("simple", "current", "upstream", "tracking")) for k, v in keys) else ["HEAD"]
         if forced and any(k.endswith(".push") or (k == "push.default" and v == "matching") for k, v in keys):
             return None  # it may rewind other branches than HEAD's: their old values are not read (lease included)
         # no lease rule here: where HEAD@{push} has no ref, push.autoSetupRemote may lease against the same-named one
@@ -2094,9 +2096,9 @@ def _worktrees(top: Path, until: float) -> list[tuple[Path, list[str], str]] | N
 
 
 def _push_branches(top: Path, remote: str, rest: list[str], targets: list[tuple], until: float) -> set[str] | None:
-    """The branch names on the remote the targets of a push may update, with "*" (no branch name) for every local
-    branch: `--all`/`--branches`, or push.default=matching without a refspec. None when git did not answer or the
-    config may map them to others."""
+    """The branch names on the remote the targets of a push may update, with two marks (no branch names): "*" for every
+    local branch (`--all`/`--branches`), "=" for those the remote has too (push.default=matching without a refspec).
+    None when git did not answer or the config may map them to others."""
     code, config = _git(top, "config", "--get-regexp", r"^(push\.default|remote\..*\.push|branch\..*\.merge)$", until=until)
     if code not in (0, 1):
         return None
@@ -2107,7 +2109,9 @@ def _push_branches(top: Path, remote: str, rest: list[str], targets: list[tuple]
     names = set()
     default = [v.lower() for k, v in pairs if k.lower() == "push.default"][-1:]  # the last value wins
     matching = default == ["matching"] and "--tags" not in rest and any(d == "HEAD@{push}" for d, _t, _f in targets)
-    if matching or any(PUSH_REF_SETS.get(w) == "--branches" for w in rest):
+    if matching:
+        names.add("=")
+    if any(PUSH_REF_SETS.get(w) == "--branches" for w in rest):
         names.add("*")
     for dst, _tip, _forced in targets:
         name = dst.removeprefix("refs/").removeprefix("heads/")
@@ -2124,13 +2128,37 @@ def _push_branches(top: Path, remote: str, rest: list[str], targets: list[tuple]
     return names - {""}
 
 
+def _matching_branches(top: Path, remote: str, until: float) -> set[str] | None:
+    """The local branches a matching push sends: those the remote has under the same name, asked of the remote itself
+    (a tracking ref may be missing or out of date). None when git or the remote does not answer in time."""
+    code, urls = _git(top, "remote", "get-url", "--push", "--all", remote, until=until)
+    local_code, local = _git(top, "for-each-ref", "--format=%(refname)", "refs/heads", until=until)
+    if code or local_code or not urls.split():
+        return None
+    there: set[str] = set()
+    for url in urls.splitlines():
+        # output to a file, not a pipe: a transport child that outlives a killed git must not keep the hook waiting
+        with tempfile.TemporaryFile() as out:
+            try:
+                done = subprocess.run(["git", "-C", str(top), "ls-remote", "--heads", url], stdin=subprocess.DEVNULL,
+                                      stdout=out, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW,
+                                      timeout=max(0.0, min(REMOTE_TIMEOUT, until - time.monotonic())),
+                                      env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"})
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if done.returncode:
+                return None
+            out.seek(0)
+            there.update(line.partition("\t")[2] for line in out.read().decode("utf-8", "surrogateescape").splitlines())
+    return {ref.removeprefix("refs/heads/") for ref in local.splitlines() if ref in there}
+
+
 def other_worktree_denial(top: Path, rest: list[str] | None, sess: Session, until: float) -> str | None:
     """Deny reason when the push publishes the work of another worktree that a foreign lock covers: its branch is a
     target, or commits of it that are neither on the remote nor in the main clone's HEAD go along. A lock limited to
     that worktree does not bind this one (lu.main_clone_locks), so nothing else stops `git push origin <its branch>`
-    from here. Only worktrees the push touches are asked for locks; when that cannot be read, all those inside the
-    main clone are, the range the walk of below_root_denial has. Without a foreign lock nothing is denied, unless the
-    time runs out."""
+    from here. Only worktrees the push touches are asked for locks; when that cannot be read, all of them are, also
+    those outside the main clone. Without a foreign lock nothing is denied, unless the time runs out."""
     late = (f"lock-master: it could not be read in time which branches this push from {top} publishes and whether "
             "their worktrees are locked, so it is not allowed. Push one branch as a command of its own, e.g. "
             "`git push origin <branch>`.")
@@ -2143,7 +2171,7 @@ def other_worktree_denial(top: Path, rest: list[str] | None, sess: Session, unti
     main = (lu.worktree_main_dir(top) or top).resolve()
     touched = None if refs is None else _touched_worktrees(top, main, rest, refs, others, until)
     known = touched is not None
-    for folder in touched if known else [folder for folder, _tips, _b in others if main in folder.resolve().parents]:
+    for folder in touched if known else [folder for folder, _tips, _b in others]:
         if time.monotonic() > until:
             return late
         hits = blocking_locks("push", folder, sess) if lu.extended_path(folder).is_dir() else []
@@ -2164,7 +2192,13 @@ def _touched_worktrees(top: Path, main: Path, rest: list[str], refs: tuple, othe
     code, base = _git(main, "rev-parse", "--verify", "-q", "HEAD", until=until)
     known = ["--not", f"--remotes={remote}", *([base.strip()] if code == 0 else [])]
     heads = sorted({tip for _folder, own, _branch in others for tip in own})
-    new, pushed = _git(top, "rev-list", *tips, *known, until=until)
+    if names is not None and "=" in names:  # matching: only what the remote has goes, not every branch
+        matched = _matching_branches(top, remote, until)
+        if matched is None:
+            return None
+        names |= matched
+        tips = [f"refs/heads/{branch}" for branch in sorted(matched)]
+    new, pushed = _git(top, "rev-list", *tips, *known, until=until) if tips else (0, "")
     every, theirs = _git(top, "rev-list", *heads, *known, until=until) if heads else (0, "")
     if names is None or code == -1 or new or every:
         return None
