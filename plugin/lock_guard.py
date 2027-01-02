@@ -59,6 +59,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -195,6 +196,25 @@ SAFE_TOKEN = re.compile(r"^[A-Za-z0-9_./:\\@+,=-]+$")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]+")
 SCP_URL = re.compile(r"^[\w.-]+@([^:/]+):(.+)$")  # git@github.com:owner/repo.git
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+# git commands that ship with git: git runs them before it looks for an alias of the same name, so no lookup is needed
+# (_expand_alias). Long-standing ones only: a name missing here is looked up, which at worst reads an alias git ignores.
+GIT_BUILTINS = {
+    "add", "am", "annotate", "apply", "archive", "bisect", "blame", "branch", "bundle", "cat-file", "check-attr",
+    "check-ignore", "check-ref-format", "checkout", "cherry", "cherry-pick", "clean", "clone", "commit", "config",
+    "count-objects", "describe", "diff", "diff-files", "diff-index", "diff-tree", "difftool", "fetch", "for-each-ref",
+    "format-patch", "fsck", "gc", "grep", "hash-object", "help", "init", "log", "ls-files", "ls-remote", "ls-tree",
+    "merge", "merge-base", "mergetool", "mv", "name-rev", "notes", "prune", "pull", "push", "range-diff", "rebase",
+    "reflog", "remote", "repack", "replace", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "shortlog",
+    "show", "show-branch", "show-ref", "sparse-checkout", "stash", "status", "submodule", "switch", "symbolic-ref",
+    "tag", "update-index", "update-ref", "var", "verify-commit", "verify-tag", "version", "worktree", "write-tree"}
+# git global options an alias lookup passes on (they choose the config it reads) and those it may leave out; any other
+# global option leaves the alias unread (_alias_options)
+GIT_ALIAS_PASS = {"-C", "-c", "--git-dir", "--work-tree", "--config-env", "--bare"}
+GIT_ALIAS_SKIP = {"-p", "--paginate", "-P", "--no-pager", "--no-replace-objects", "--literal-pathspecs",
+                  "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--namespace",
+                  "--no-lazy-fetch", "--no-advice"}
+GIT_ALIAS_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
+GIT_ALIAS_DEPTH = 10  # aliases of aliases followed; a deeper chain is read as an alias that cannot be read
 BOARD_MESSAGES = 5
 BOARD_PRESENCE = 20
 LEASE_CONNECT_TIMEOUT = 5  # seconds; the hook itself times out after 20
@@ -342,7 +362,7 @@ def targets(payload: dict) -> list[tuple[str, Path]]:
     return [(op, path) for op, path, _ in calls(payload)]
 
 
-def calls(payload: dict) -> list[tuple[str, Path, list[str] | None]]:
+def calls(payload: dict, until: float | None = None) -> list[tuple[str, Path, list[str] | None]]:
     """targets() with, for a push, the words after `push` (None: not known, see _push_calls)."""
     tool = payload.get("tool_name", "")
     tool_input = payload.get("tool_input") or {}
@@ -362,9 +382,9 @@ def calls(payload: dict) -> list[tuple[str, Path, list[str] | None]]:
         return [("edit", Path(r) if Path(r).is_absolute() else cwd / r, None) for r in raws]
     command = tool_input.get("command", "")
     if tool == "Bash":
-        return [("push", d, rest) for d, rest in _push_calls(command, cwd)]
+        return [("push", d, rest) for d, rest in _push_calls(command, cwd, until=until)]
     if tool == "PowerShell":
-        return _ps_calls(command if isinstance(command, str) else "", cwd)
+        return _ps_calls(command if isinstance(command, str) else "", cwd, until)
     return []
 
 
@@ -381,9 +401,9 @@ PUSH_WORDS = re.compile(r"push(?:e[drs]|ing|over)", re.IGNORECASE)
 
 def _mentions(text: str, noise: re.Pattern = MENTION_NOISE) -> bool:
     """Does the text say `push`, also spelled across quotes or escapes (`noise`: what the shell removes inside a
-    word)? Only such commands are checked for a push (a push spelled without the letters -- a variable, an alias in
-    the git config, a script file -- is out of reach, as it always was; the hook guards against accidental pushes, it
-    is no sandbox)."""
+    word)? Only such commands are checked for a push (a push spelled without the letters -- a variable, a script
+    file -- is out of reach, as it always was; the hook guards against accidental pushes, it is no sandbox). A git
+    alias is read from the git config instead (_expand_alias)."""
     return "push" in noise.sub("", PUSH_WORDS.sub(" ", text)).lower()
 
 
@@ -409,6 +429,7 @@ class _Cmd:
     def __init__(self):
         self.words, self.literal, self.subs, self.redirects, self.bodies, self.sep = [], [], [], [], [], ""
         self.rlit = []  # per redirection: is its target literal (PowerShell lexer only)
+        self.opaque = False  # a git alias that may push, but whose words are unknown (_expand_alias)
         self.captures = False  # its pipeline's output goes into a variable: `$v = ...`, -OutVariable (PowerShell only)
         self.stores = False  # Out-File: writes a file and runs nothing; only the file system takes it, no function: or
         # alias: drive as Set-Content would (PowerShell only, see _inert)
@@ -797,6 +818,96 @@ def _push_target(cmd: _Cmd, h: int, sub: int, chain: list[str] | None, here: Pat
     return target if target.is_dir() else UNRESOLVED
 
 
+def _alias_options(cmd: _Cmd, h: int, sub: int) -> list[str] | None:
+    """The global options of a git call that choose the config its alias is read from (GIT_ALIAS_PASS), None when
+    another one or a word that is no literal stands before the subcommand."""
+    words, out, i = cmd.words, [], h + 1
+    while i < sub:
+        word = words[i]
+        key = word.split("=", 1)[0] if word.startswith("--") else word
+        if not cmd.literal[i] or key not in GIT_ALIAS_PASS | GIT_ALIAS_SKIP:
+            return None
+        width = 2 if word in GIT_VALUE_OPTIONS else 1
+        if i + width > sub or not all(cmd.literal[i:i + width]):
+            return None
+        out += words[i:i + width] if key in GIT_ALIAS_PASS else []
+        i += width
+    return out
+
+
+def _alias_env(cmd: _Cmd, h: int) -> dict | None:
+    """The environment a git call runs in: the hook's, with the assignments in front of it (GIT_CONFIG_COUNT=1 ...);
+    None when one of them is no literal or appends."""
+    env = dict(os.environ)
+    for word, literal in zip(cmd.words[:h], cmd.literal[:h]):
+        name, _, value = word.partition("=")
+        if not literal or name.endswith("+"):
+            return None
+        env[name] = value
+    return env
+
+
+def _alias_value(here: Path, options: list[str], env: dict, name: str, until: float) -> tuple[int, str]:
+    """(0, value) of alias.<name> as the git call would read it, (1, "") when there is none, (-1, "") when git did not
+    answer in time or failed."""
+    timeout = min(GIT_TIMEOUT, until - time.monotonic())
+    if timeout <= 0:
+        return -1, ""
+    try:
+        done = subprocess.run(["git", "-C", str(here), *options, "config", "--get", f"alias.{name}"],
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout, env=env,
+                              creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return -1, ""
+    if done.returncode not in (0, 1):
+        return -1, ""
+    return done.returncode, done.stdout.decode("utf-8", "surrogateescape")
+
+
+def _alias_words(value: str) -> list[str] | None:
+    """The words of an alias as git splits them (quotes, backslashes); None for a shell alias (`!...`), an empty or
+    an unbalanced one."""
+    if value.lstrip().startswith("!"):
+        return None
+    try:
+        words = shlex.split(value)
+    except ValueError:
+        return None
+    return words or None
+
+
+def _expand_alias(cmd: _Cmd, here: Path, f: dict) -> None:
+    """Put a git alias in place of its name, as git does, so that the push check reads the command it stands for:
+    `git pa` with alias.pa = `push --all` is checked as `git push --all`, also through aliases of aliases and `-c`
+    inside an alias. The alias is read with the call's global options and environment (`-c alias.x=...`,
+    GIT_CONFIG_*). A name git runs itself (GIT_BUILTINS, case as written: `git STATUS` runs alias.status) is not looked
+    up. A shell alias (`!...`), or one that cannot be read (time, an error, other global options, words that are no
+    literals), is a push whose words are unknown (opaque): it is denied exactly when a foreign lock is in reach of a
+    push from here."""
+    seen: set[str] = set()
+    for _ in range(GIT_ALIAS_DEPTH + 1):
+        h, name, sub, _chain, kind = _kind(cmd)
+        if name != "git" or sub is None or kind == "push" or cmd.words[sub] in GIT_BUILTINS:
+            return
+        word = cmd.words[sub]
+        options, env = _alias_options(cmd, h, sub), _alias_env(cmd, h)
+        code, value = -1, ""
+        if (options is not None and env is not None and GIT_ALIAS_NAME.fullmatch(word)
+                and word.lower() not in seen and len(seen) < GIT_ALIAS_DEPTH):
+            code, value = _alias_value(here, options, env, word, f["until"])
+        if code == 1:
+            return  # no alias: git runs a git-<name> program or fails, as for any program
+        seen.add(word.lower())
+        words = _alias_words(value) if code == 0 else None
+        if words is None:
+            cmd.words = cmd.words[:sub] + ["push"] + cmd.words[sub + 1:]
+            cmd.opaque = True
+            return
+        cmd.words = cmd.words[:sub] + words + cmd.words[sub + 1:]
+        cmd.literal = cmd.literal[:sub] + [True] * len(words) + cmd.literal[sub + 1:]
+        cmd.subs = cmd.subs[:sub] + [[] for _ in words] + cmd.subs[sub + 1:]
+
+
 def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
     """Account for every mention of push in `cmds`. A mention is accounted for as a `git ... push` (resolved or
     UNRESOLVED), as the path of a `cd`, as the name of a file written to, or as data: an argument, here-string,
@@ -811,12 +922,14 @@ def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
             else:
                 pipes.append([cmd])
     for pipe in pipes:
+        for cmd in pipe:
+            _expand_alias(cmd, here, f)
         kinds = [_kind(cmd) for cmd in pipe]
         for k, (cmd, (h, name, sub, chain, kind)) in enumerate(zip(pipe, kinds)):
             if kind == "push":
                 target = _push_target(cmd, h, sub, chain, here, top)
                 f["found"].append(target)
-                f["calls"].append((target, cmd.words[sub + 1:] if target != UNRESOLVED else None))
+                f["calls"].append((target, cmd.words[sub + 1:] if target != UNRESOLVED and not cmd.opaque else None))
                 continue
             if kind not in ("empty", "cd") and not (kind == "data" and (name != "git" or cmd.words[sub] in GIT_READ)):
                 f["moves"] = True  # the line can change HEAD, a branch or the config before the push runs
@@ -882,7 +995,8 @@ def push_dirs(command: str, cwd: Path) -> list[Path]:
     return [target for target, _ in _push_calls(command, cwd)]
 
 
-def _push_calls(command: str, cwd: Path, lexer_class=_Lexer) -> list[tuple[Path, list[str] | None]]:
+def _push_calls(command: str, cwd: Path, lexer_class=_Lexer,
+                until: float | None = None) -> list[tuple[Path, list[str] | None]]:
     """(repository, the words after `push`) of every push of a shell command; [(UNRESOLVED, None)] when that cannot
     be proven; [] without a push. The words are None when the line could change the repository before the push runs.
     `lexer_class` splits the line the way the shell does (bash: _Lexer, PowerShell: _PsLexer); the accounting is shared.
@@ -906,7 +1020,8 @@ def _push_calls(command: str, cwd: Path, lexer_class=_Lexer) -> list[tuple[Path,
     lexer = lexer_class(command)
     try:
         cmds = lexer.script()
-        f = {"found": [], "odd": lexer.odd, "calls": [], "moves": False, "writers": [], "in_process": lexer.IN_PROCESS}
+        f = {"found": [], "odd": lexer.odd, "calls": [], "moves": False, "writers": [], "in_process": lexer.IN_PROCESS,
+             "until": time.monotonic() + PUSH_CHECK_SECONDS if until is None else until}  # for git alias lookups
         _check(cmds, Path(cwd), True, f)
         found = f["found"]
         rest = [c for c in cmds if not any(c is w for w in f["writers"])]
@@ -1476,12 +1591,12 @@ def _ps_cmd_writes(cmd: _Cmd, base: Path | None) -> tuple[list, list]:
     return out, []
 
 
-def _ps_calls(command: str, cwd: Path) -> list[tuple[str, Path, list[str] | None]]:
+def _ps_calls(command: str, cwd: Path, until: float | None = None) -> list[tuple[str, Path, list[str] | None]]:
     """`calls()` of a PowerShell command: its pushes (as in bash), the files it writes (UNRESOLVED when unclear) and,
     as "area", the folders an unclear write may land in (_ps_writes)."""
     if not PS_HOT.search(PS_NOISE.sub("", command)):
         return []
-    found = [("push", target, rest) for target, rest in _push_calls(command, cwd, _PsLexer)]
+    found = [("push", target, rest) for target, rest in _push_calls(command, cwd, _PsLexer, until)]
     try:
         paths, areas = _ps_writes(_PsLexer(command).script(), cwd)
     except (_Unsupported, RecursionError):
@@ -2221,7 +2336,7 @@ def _touched_worktrees(top: Path, main: Path, rest: list[str], refs: tuple, othe
 def pretooluse(payload: dict) -> dict | None:
     sess, prefixes, host, notes = Session(payload), owner_prefixes(), my_host(), []
     until = time.monotonic() + PUSH_CHECK_SECONDS  # the push check's git calls and walk end before the hook is killed
-    for op, path, rest in calls(payload):
+    for op, path, rest in calls(payload, until):
         if path == UNRESOLVED and op == "edit" and payload.get("tool_name") == "PowerShell":
             # As in Bash, where file writes are not read at all: only a foreign lock on the working directory (or
             # its repository) stops a write whose path cannot be read. Such a path from a free directory into a
