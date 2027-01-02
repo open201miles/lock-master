@@ -7,6 +7,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed: the push guard reads git aliases
+
+- A git call whose subcommand is not a built-in git command is looked up as an alias (`git config --get alias.<name>`) in the directory it runs in, with the `-c` options of the call and the `GIT_CONFIG_*` environment. An alias that expands to a push, also through aliases of aliases or `-c` inside the alias, is checked as that push.
+- An alias that may push is recognised wherever the guard recognises `git push`, also inside groups, conditions, loops, wrappers such as `env` or `nohup`, and text handed to a shell (`bash -c`, `cmd /c`).
+- A shell alias (`!...`) and an alias that cannot be read in time or at all are checked like a push whose repository cannot be resolved, as `bash -c "git push"` is. Built-in commands and aliases to other commands are not affected.
+
 ### Fixed: free text in a lock can no longer add fields
 
 - Lock files were read with `str.splitlines()`, which also splits at U+2028, U+2029, U+0085 and some control characters. A `purpose` containing one of them could replace `owner` or `expires_after`. Only CR and LF end a line now, in the core, the team board, the plugin and the reference push guard. Text behind such a character is dropped.

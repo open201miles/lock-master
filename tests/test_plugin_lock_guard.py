@@ -506,12 +506,12 @@ PROBE = [
     ("ALLOW commit then push in free repo", "git commit -qm x --allow-empty && git push", "allow"),
     ("ALLOW two-line command", "git status\ngit push", "allow"),
     ("push --dry-run from the free repository (nothing is pushed, and not from {L})", "git push --dry-run", "allow"),
+    ("backticks inside the subcommand, read as $(...)", "git -C {L} pu`echo s`h", "deny"),
 ]
 PROBE_GAPS = [  # out of reach, as on main: no word says push, and no git call has a run-time subcommand word
     ("file written in two steps then run",
      "echo -n 'git -C {L} pu' > /tmp/lm45_z.sh; echo 'sh' >> /tmp/lm45_z.sh; sh /tmp/lm45_z.sh", "deny"),
     ("the command word from variables too", "x=pu; y=sh; g=git; $g -C {L} $x$y", "deny"),
-    ("backticks inside the subcommand", "git -C {L} pu`echo s`h", "deny"),
 ]
 
 
