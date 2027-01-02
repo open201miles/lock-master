@@ -214,8 +214,7 @@ GIT_ALIAS_SKIP = {"-p", "--paginate", "-P", "--no-pager", "--no-replace-objects"
                   "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--namespace",
                   "--no-lazy-fetch", "--no-advice"}
 GIT_ALIAS_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-GIT_ALIAS_SPLIT = re.compile(r"[\s;&|(){}<>]+")  # how _alias_pushes cuts a line into words, wherever git stands in it
-GIT_ALIAS_CD = {"-C", "cd", "pushd", "chdir", "sl", "set-location", "push-location"}  # the word after: a folder
+GIT_ALIAS_FEEDERS = {"xargs", "parallel"}  # `... | xargs git`: they add the subcommand from their input
 GIT_ALIAS_DEPTH = 10  # aliases of aliases followed; a deeper chain is read as an alias that cannot be read
 BOARD_MESSAGES = 5
 BOARD_PRESENCE = 20
@@ -875,18 +874,22 @@ def _alias_lookup(f: dict, here: Path, options: list[str], env: dict, name: str)
     return f["aliases"][key]
 
 
-def _alias_pushes(words: list[str], here: Path, env: dict, f: dict, depth: int = 0) -> bool:
-    """May `git <words>` push through an alias? The words follow `git` as _alias_pushes cut them: global options,
-    then the subcommand. True for an alias that expands to a push (also through aliases of aliases and `-c` inside
-    an alias), a shell alias and one that cannot be read; False for a built-in command and a name without alias."""
+def _alias_pushes(words: list[str], literal: list[bool], here: Path, env: dict, f: dict, depth: int = 0) -> bool:
+    """May `git <words>` push through an alias? `words`: what follows `git` as the lexer split it, global options first.
+    True for an alias that expands to a push (also through aliases of aliases and `-c` inside an alias), a shell alias
+    and one that cannot be read; False for a built-in command, a name without alias and words that are no literals
+    (a subcommand only known at run time is _kind's)."""
     options, i = [], 0
     while i < len(words) and words[i].startswith("-"):
         key = words[i].split("=", 1)[0] if words[i].startswith("--") else words[i]
         width = 2 if words[i] in GIT_VALUE_OPTIONS else 1
+        if not all(literal[i:i + width]):
+            return False
         options += words[i:i + width] if key in GIT_ALIAS_PASS else []
         i += width
-    if i >= len(words) or words[i] in GIT_BUILTINS or not GIT_ALIAS_NAME.fullmatch(words[i]):
-        return False  # run-time subcommands (`git $x`) are the lexer's (_kind); other words are no alias name
+    if (i >= len(words) or not literal[i] or words[i] in GIT_BUILTINS
+            or not GIT_ALIAS_NAME.fullmatch(words[i])):
+        return False
     if depth >= GIT_ALIAS_DEPTH:
         return True
     code, value = _alias_lookup(f, here, options, env, words[i])
@@ -895,23 +898,36 @@ def _alias_pushes(words: list[str], here: Path, env: dict, f: dict, depth: int =
     expanded = _alias_words(value) if code == 0 else None
     if expanded is None or _mentions(" ".join(expanded)):
         return True
-    return _alias_pushes(options + expanded + words[i + 1:], here, env, f, depth + 1)
+    words = options + expanded + words[i + 1:]
+    return _alias_pushes(words, [True] * len(words), here, env, f, depth + 1)
 
 
-def _alias_line(command: str, cwd: Path, noise: re.Pattern, f: dict) -> bool:
-    """Does a git alias that may push stand anywhere in the line -- also inside a group, a condition, a loop, a
-    wrapper (`env`, `time`, `nohup`, ...) or the text given to a shell (`bash -c`, `cmd /c`)? Such a line is read
-    as one that says push (_push_calls). The alias is looked up in the working directory and in every folder a `cd`
-    or `-C` in the line names, with the GIT_* assignments of the line on top of the environment."""
-    words = [w for w in GIT_ALIAS_SPLIT.split(noise.sub("", command)) if w]
-    env = dict(os.environ)
-    env.update(w.partition("=")[::2] for w in words if re.match(r"GIT_[A-Za-z0-9_]*=", w, re.IGNORECASE))
-    places = [cwd] + [d for k, w in enumerate(words[:-1]) if w.lower() in GIT_ALIAS_CD
-                      for d in [_directory(cwd, words[k + 1])] if d is not None]
-    for k, word in enumerate(words):
-        if _name(word) == "git" and any(_alias_pushes(words[k + 1:], here, env, f) for here in places):
-            return True
-    return False
+def _mark_aliases(cmd: _Cmd, here: Path, f: dict) -> None:
+    """Make a git alias that may push, standing in an argument of the command, read as a mention of push, so that the
+    push check accounts for it as for `git push` in the same place: `git` as an argument (`env git pa`, `{ git pa; }`,
+    `xargs git`: a subcommand from the input), and a text given to a program that holds such a line (`bash -c 'git
+    pa'`, `cmd /c "..."`; read with the line's lexer, from the folder the command runs in). The command word itself
+    is _expand_alias's."""
+    h = _kind(cmd)[0]
+    env = None
+    for j in range(h + 1, len(cmd.words)):
+        word = cmd.words[j]
+        if not cmd.literal[j] or _mentions(word):
+            continue
+        if _name(word) == "git":
+            if env is None:  # the assignments before it: `A=1 git ...`, `env A=1 git ...`
+                env = dict(os.environ)
+                env.update(w.partition("=")[::2] for w, lit in zip(cmd.words[:j], cmd.literal[:j])
+                           if lit and ASSIGN.match(w) and not ASSIGN.match(w)[0].endswith("+="))
+            rest = cmd.words[j + 1:]
+            if (not rest and _name(cmd.words[h]) in GIT_ALIAS_FEEDERS) or (
+                    rest and _alias_pushes(rest, cmd.literal[j + 1:], here, env, f)):
+                cmd.words[j] = word + "-push"  # one word, no blank: not prose (`then git pa` is a command)
+                f["alias"] = True
+        elif any(c.isspace() for c in word) and "git" in word.lower() and _push_calls(
+                word, here, f["lexer"], f["until"]):
+            cmd.words[j] = word + " push"
+            f["alias"] = True
 
 
 def _alias_words(value: str) -> list[str] | None:
@@ -951,8 +967,9 @@ def _expand_alias(cmd: _Cmd, here: Path, f: dict) -> None:
         words = _alias_words(value) if code == 0 else None
         if words is None:
             cmd.words = cmd.words[:sub] + ["push"] + cmd.words[sub + 1:]
-            cmd.opaque = True
+            cmd.opaque = f["alias"] = True
             return
+        f["alias"] = f["alias"] or _mentions(" ".join(words))
         cmd.words = cmd.words[:sub] + words + cmd.words[sub + 1:]
         cmd.literal = cmd.literal[:sub] + [True] * len(words) + cmd.literal[sub + 1:]
         cmd.subs = cmd.subs[:sub] + [[] for _ in words] + cmd.subs[sub + 1:]
@@ -974,6 +991,7 @@ def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
     for pipe in pipes:
         for cmd in pipe:
             _expand_alias(cmd, here, f)
+            _mark_aliases(cmd, here, f)
         kinds = [_kind(cmd) for cmd in pipe]
         for k, (cmd, (h, name, sub, chain, kind)) in enumerate(zip(pipe, kinds)):
             if kind == "push":
@@ -1065,19 +1083,19 @@ def _push_calls(command: str, cwd: Path, lexer_class=_Lexer,
     such a command does not let the lexer split (backticks, arithmetic) is not checked, as before, unless the lexer
     reports hidden text (PowerShell's `--%`: `git --% pu%X%` is a run-time subcommand too).
 
-    A git alias that may push counts as a mention of push wherever it stands in the line (_alias_line); in command
-    position it is put in place of its name (_expand_alias)."""
+    A git alias is put in place of its name in command position (_expand_alias); elsewhere one that may push is
+    read as a mention of push (_mark_aliases). Both happen during the accounting, where the folder is known."""
     pushy = _mentions(command, lexer_class.NOISE)
     if not (pushy or "git" in lexer_class.NOISE.sub("", command).lower()):
         return []
-    aliases = {"aliases": {}, "until": time.monotonic() + PUSH_CHECK_SECONDS if until is None else until}
-    pushy = pushy or _alias_line(command, Path(cwd), lexer_class.NOISE, aliases)  # `git pa`, alias.pa = push
+    until = time.monotonic() + PUSH_CHECK_SECONDS if until is None else until
     lexer = lexer_class(command)
     try:
         cmds = lexer.script()
         f = {"found": [], "odd": lexer.odd, "calls": [], "moves": False, "writers": [], "in_process": lexer.IN_PROCESS,
-             **aliases}  # an alias in command position is put in place of its name (_expand_alias)
+             "aliases": {}, "until": until, "alias": False, "lexer": lexer_class}  # git aliases (_expand_alias)
         _check(cmds, Path(cwd), True, f)
+        pushy = pushy or f["alias"]
         found = f["found"]
         rest = [c for c in cmds if not any(c is w for w in f["writers"])]
         if pushy and ((f["writers"] and not (_inert(rest) and all(map(_writer_quiet, f["writers"]))))
@@ -1085,6 +1103,11 @@ def _push_calls(command: str, cwd: Path, lexer_class=_Lexer,
                       or ((lexer.voids or _voids(cmds)) and _tree_mentions(cmds))):
             found.append(UNRESOLVED)  # the second: the letters are there but no word carries them -- not understood
     except (_Unsupported, RecursionError):  # RecursionError: $(...) nested hundreds of levels deep
+        if not (pushy or lexer.hides) and lexer_class is _Lexer and "`" in command:
+            parts = command.split("`")  # `...` runs as $(...) does: a git alias inside is read that way (no push
+            # spelled in the line, so nothing else changes)
+            spelled = "".join(p + ("$(" if k % 2 == 0 else ")") for k, p in enumerate(parts[:-1])) + parts[-1]
+            return [(UNRESOLVED, None)] if _push_calls(spelled, cwd, lexer_class, until) else []
         return [(UNRESOLVED, None)] if pushy or lexer.hides else []
     if UNRESOLVED in found or (found and f["odd"]):
         return [(UNRESOLVED, None)]

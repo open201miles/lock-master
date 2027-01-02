@@ -128,3 +128,51 @@ def test_an_alias_is_read_in_powershell_too(trees):  # noqa: F811
     for cmd in ("cmd /c git pa", "cmd /c git push --all"):
         assert denied({**payload, "tool_input": {"command": cmd}}), cmd
     assert not denied({**payload, "tool_input": {"command": "cmd /c git status"}})
+
+
+@pytest.mark.parametrize("sub", ["status", "log -1", "diff"])
+def test_a_folder_with_blanks_after_c_is_no_alias(project, sub):  # noqa: F811
+    spaced = project / "with blank"
+    spaced.mkdir()
+    git(spaced, "init", "-q")
+    git(spaced, "commit", "-q", "--allow-empty", "-m", "x")
+    assert not denied(bash(f'git -C "{spaced.as_posix()}" {sub}', project))
+    payload = {"tool_name": "PowerShell", "cwd": str(project), "session_id": "testsession1",
+               "tool_input": {"command": f'git -C "{spaced}" {sub}'}}
+    assert not denied(payload)
+    write_lock(project, "LOCK.txt", **FOREIGN)
+    assert not denied(bash(f'git -C "{spaced.as_posix()}" {sub}', project))
+
+
+@pytest.mark.parametrize("cmd", ["x=`git pa`", "echo `git pa`", "echo pa | xargs git", "printf 'pa\\n' | xargs -n1 git"])
+def test_an_alias_in_backticks_or_from_the_input(trees, cmd):  # noqa: F811
+    clone, _other, sib = trees
+    git(sib, "config", "alias.pa", "push --all")
+    lock_other(clone)
+    spelled = cmd.replace("pa", "push --all") if "xargs" not in cmd else cmd.replace("pa", "push")
+    assert denied(bash(spelled, sib)), spelled  # the same place, spelled out
+    assert denied(bash(cmd, sib))
+
+
+def test_quoted_values_do_not_hide_an_alias(trees):  # noqa: F811
+    clone, _other, sib = trees
+    git(sib, "config", "alias.pa", "push --all")
+    lock_other(clone)
+    for cmd in ('git -c user.name="A B" pa', 'env git -c user.name="A B" pa', '{ git -c user.name="A B" pa; }'):
+        assert denied(bash(cmd, sib)), cmd
+    assert not denied(bash('git -c user.name="A B" status', sib))
+
+
+def test_the_folder_of_a_wrapped_alias_follows_the_cd_chain(project):  # noqa: F811
+    base, spaced, ext = project / "base", project / "a b", project / "ext"
+    for repo in (base, spaced, ext):
+        repo.mkdir()
+        git(repo, "init", "-q")
+    git(spaced, "config", "alias.spa", "push --all")
+    git(ext, "config", "alias.ea", "push --all")
+    write_lock(spaced, "LOCK.txt", **FOREIGN)
+    write_lock(ext, "LOCK.txt", **FOREIGN)
+    assert denied(bash(f"cd '{spaced.as_posix()}' && env git spa", base))
+    assert denied(bash("cd .. && cd ext && env git ea", base))
+    assert denied(bash("cd .. && cd ext && { git ea; }", base))
+    assert not denied(bash("cd .. && cd ext && env git status", base))
